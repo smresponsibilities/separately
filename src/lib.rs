@@ -1526,7 +1526,8 @@ fn platform_checks(lines: &mut Vec<String>) -> bool {
         Ok(v) if v.trim() == "0" => {
             missing = true;
             lines.push(
-                "fail userns: user namespaces are disabled (hint: enable CONFIG_USER_NS)".to_string(),
+                "fail userns: user namespaces are disabled (hint: enable CONFIG_USER_NS)"
+                    .to_string(),
             );
         }
         Ok(_) => lines.push("ok   userns: user namespaces are available".to_string()),

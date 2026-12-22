@@ -108,10 +108,7 @@ fn plan_prints_deterministic_json() {
     assert_eq!(code(&b), 0, "{}", stderr(&b));
     assert_eq!(a.stdout, b.stdout);
     let text = String::from_utf8_lossy(&a.stdout).into_owned();
-    assert!(
-        text.starts_with("{\"app\":\"cursor\",\"args\":["),
-        "{text}"
-    );
+    assert!(text.starts_with("{\"app\":\"cursor\",\"args\":["), "{text}");
     assert!(text.contains("\"oauth_mode\":\"custom-scheme\""), "{text}");
     assert!(text.contains("\"isolation_mode\":\"flag-only\""), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");

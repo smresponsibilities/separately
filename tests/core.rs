@@ -386,8 +386,14 @@ fn plan_json_is_a_golden_snapshot() {
     assert_eq!(json, expected);
     let again = plan_json(&recipe, &base, "work", false, None).unwrap();
     assert_eq!(json, again);
-    let overridden =
-        plan_json(&recipe, &base, "work", false, Some(Path::new("/opt/canary"))).unwrap();
+    let overridden = plan_json(
+        &recipe,
+        &base,
+        "work",
+        false,
+        Some(Path::new("/opt/canary")),
+    )
+    .unwrap();
     assert!(overridden.contains("\"binary\":\"/opt/canary\""));
     if os_key() == "linux" {
         let sandboxed = plan_json(&recipe, &base, "work", true, None).unwrap();
