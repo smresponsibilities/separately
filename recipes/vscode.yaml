@@ -1,8 +1,12 @@
 schema: 1
-id: vs-code
+id: vscode
 name: VS Code
 status: untested
 oauth_mode: custom-scheme
+detect:
+  linux: [/usr/share/code, ~/.vscode]
+  macos: [/Applications/Visual Studio Code.app]
+  windows: [%LOCALAPPDATA%/Programs/Microsoft VS Code]
 executables:
   linux: [code]
   macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
@@ -10,5 +14,5 @@ executables:
 args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable: [extensions, snippets]
+shareable_paths: [extensions, snippets]
 caveats: [Not yet tested on a real install]

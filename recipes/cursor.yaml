@@ -3,6 +3,10 @@ id: cursor
 name: Cursor
 status: untested
 oauth_mode: custom-scheme
+detect:
+  linux: [/usr/share/cursor, ~/.local/share/cursor]
+  macos: [/Applications/Cursor.app]
+  windows: [%LOCALAPPDATA%/Programs/cursor]
 executables:
   linux: [cursor]
   macos: [/Applications/Cursor.app/Contents/MacOS/Cursor]
@@ -10,5 +14,5 @@ executables:
 args: [--user-data-dir={profile_dir}]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable: [extensions, keybindings]
+shareable_paths: [extensions, keybindings]
 caveats: [Electron user-data-dir isolation; not yet tested on a real install]

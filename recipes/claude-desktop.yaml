@@ -3,6 +3,10 @@ id: claude-desktop
 name: Claude Desktop
 status: untested
 oauth_mode: custom-scheme
+detect:
+  linux: [~/.local/share/claude-desktop]
+  macos: [/Applications/Claude.app]
+  windows: [%LOCALAPPDATA%/AnthropicClaude]
 executables:
   linux: [claude-desktop]
   macos: [/Applications/Claude.app/Contents/MacOS/Claude]
@@ -10,5 +14,5 @@ executables:
 args: [--user-data-dir={profile_dir}]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable: []
+shareable_paths: []
 caveats: [Official Linux build availability varies; not yet tested on a real install]
