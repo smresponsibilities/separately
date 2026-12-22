@@ -1,9 +1,9 @@
 use separately::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>]\n  separately run <app> <profile> [--dry-run] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]\n  separately doctor");
     exit(2)
 }
 
@@ -28,6 +28,39 @@ fn run(r: Result<String, Failure>) {
     }
 }
 
+fn done(r: Result<(), Failure>) {
+    if let Err(f) = r {
+        fail(f);
+    }
+}
+
+fn print_plan(
+    base: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    args: &[String],
+    binary_path: Option<&Path>,
+) -> Result<(), Failure> {
+    let sandbox = flag(args, "--sandbox");
+    if flag(args, "--json") {
+        print!(
+            "{}",
+            plan_json(recipe, base, profile, sandbox, binary_path)?
+        );
+        return Ok(());
+    }
+    let spec = build_command(recipe, base, profile, sandbox)?;
+    let program = match binary_path {
+        Some(p) => p.display().to_string(),
+        None => spec.program.clone(),
+    };
+    println!("{program} {}", spec.args.join(" "));
+    for (k, v) in &spec.env {
+        println!("env {k}={v}");
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let base = data_dir();
@@ -37,6 +70,13 @@ fn main() {
                 println!("{:<16} {:<18} {:?}", r.id, r.name, r.status);
             }
         }
+        Some("doctor") => {
+            let report = doctor(&base);
+            for line in &report.lines {
+                println!("{line}");
+            }
+            exit(report.code);
+        }
         Some("add") if args.len() >= 3 => run(add_profile(
             &base,
             &args[1],
@@ -44,6 +84,20 @@ fn main() {
             value(&args, "--badge").as_deref(),
         )
         .map(|d| format!("created {} (launcher + icon in {})", args[2], d.display()))),
+        Some("plan") if args.len() >= 3 => {
+            let recipe = match find_recipe(&args[1]) {
+                Ok(r) => r,
+                Err(f) => fail(f),
+            };
+            let binary_path = value(&args, "--binary-path").map(PathBuf::from);
+            done(print_plan(
+                &base,
+                &recipe,
+                &args[2],
+                &args,
+                binary_path.as_deref(),
+            ));
+        }
         Some("remove") if args.len() >= 3 => {
             run(
                 remove_profile(&base, &args[1], &args[2], flag(&args, "--purge"))
@@ -77,19 +131,13 @@ fn main() {
             };
             let binary_path = value(&args, "--binary-path").map(PathBuf::from);
             if flag(&args, "--dry-run") {
-                match build_command(&recipe, &base, &args[2], flag(&args, "--sandbox")) {
-                    Ok(spec) => {
-                        let program = match &binary_path {
-                            Some(p) => p.display().to_string(),
-                            None => spec.program.clone(),
-                        };
-                        println!("{program} {}", spec.args.join(" "));
-                        for (k, v) in &spec.env {
-                            println!("env {k}={v}");
-                        }
-                    }
-                    Err(f) => fail(f),
-                }
+                done(print_plan(
+                    &base,
+                    &recipe,
+                    &args[2],
+                    &args,
+                    binary_path.as_deref(),
+                ));
             } else {
                 let exe = match resolve_executable(&recipe, binary_path.as_deref()) {
                     Ok(p) => p,
