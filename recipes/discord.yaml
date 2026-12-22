@@ -1,0 +1,13 @@
+schema: 1
+id: discord
+name: Discord
+status: untested
+executables:
+  linux: [discord]
+  macos: [/Applications/Discord.app/Contents/MacOS/Discord]
+  windows: [Discord.exe]
+args: [--user-data-dir={profile_dir}]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable: []
+caveats: [Updater may ignore user-data-dir; not yet tested on a real install]

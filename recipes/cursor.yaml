@@ -1,0 +1,13 @@
+schema: 1
+id: cursor
+name: Cursor
+status: untested
+executables:
+  linux: [cursor]
+  macos: [/Applications/Cursor.app/Contents/MacOS/Cursor]
+  windows: [Cursor.exe]
+args: [--user-data-dir={profile_dir}]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable: [extensions, keybindings]
+caveats: [Electron user-data-dir isolation; not yet tested on a real install]

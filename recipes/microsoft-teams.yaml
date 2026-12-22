@@ -1,0 +1,10 @@
+schema: 1
+id: microsoft-teams
+name: Microsoft Teams
+status: unsupported
+reason: Teams enforces a single-instance lock and account switching is built in; profile isolation via user-data-dir is not reliable.
+executables:
+  linux: [teams]
+args: []
+shareable: []
+caveats: [Use the built-in account switcher]

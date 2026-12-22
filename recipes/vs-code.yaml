@@ -1,0 +1,13 @@
+schema: 1
+id: vs-code
+name: VS Code
+status: untested
+executables:
+  linux: [code]
+  macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
+  windows: [Code.exe]
+args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable: [extensions, snippets]
+caveats: [Not yet tested on a real install]

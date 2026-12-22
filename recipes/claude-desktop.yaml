@@ -1,0 +1,13 @@
+schema: 1
+id: claude-desktop
+name: Claude Desktop
+status: untested
+executables:
+  linux: [claude-desktop]
+  macos: [/Applications/Claude.app/Contents/MacOS/Claude]
+  windows: [Claude.exe]
+args: [--user-data-dir={profile_dir}]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable: []
+caveats: [Official Linux build availability varies; not yet tested on a real install]
