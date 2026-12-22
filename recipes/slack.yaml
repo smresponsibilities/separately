@@ -1,0 +1,18 @@
+schema: 1
+id: slack
+name: Slack
+status: untested
+oauth_mode: loopback
+detect:
+  linux: [/usr/lib/slack]
+  macos: [/Applications/Slack.app]
+  windows: [%LOCALAPPDATA%/slack]
+executables:
+  linux: [slack]
+  macos: [/Applications/Slack.app/Contents/MacOS/Slack]
+  windows: [slack.exe]
+args: [--user-data-dir={profile_dir}]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable_paths: []
+caveats: [OAuth completes in the default browser; not yet tested on a real install]

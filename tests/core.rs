@@ -37,30 +37,47 @@ fn fixture(id: &str) -> Recipe {
         status: Status::Untested,
         oauth_mode: OauthMode::None,
         reason: String::new(),
+        detect: BTreeMap::new(),
         executables: BTreeMap::new(),
         args: vec![],
         env: BTreeMap::new(),
-        shareable: vec![],
+        shareable_paths: vec![],
         caveats: vec![],
     }
 }
 
 fn valid_text() -> String {
-    "schema: 1\nid: x\nname: X\nstatus: untested\noauth_mode: none\nexecutables:\n  linux: [x]\n"
+    "schema: 1\nid: x\nname: X\nstatus: untested\noauth_mode: none\nexecutables:\n  linux: [x]\ndetect:\n  linux: [x]\n"
         .to_string()
 }
 
 #[test]
 fn recipes_parse_and_statuses() {
     let rs = builtin_recipes();
-    assert_eq!(rs.len(), 5);
-    assert!(rs.iter().filter(|r| r.status == Status::Untested).count() == 4);
+    assert_eq!(rs.len(), 7);
+    assert!(rs.iter().filter(|r| r.status == Status::Untested).count() == 6);
+    assert_eq!(check_recipes().unwrap(), 7);
     let teams = find_recipe("microsoft-teams").unwrap();
     assert_eq!(teams.status, Status::Unsupported);
     assert_eq!(teams.oauth_mode, OauthMode::None);
     assert!(!teams.reason.is_empty());
     let cursor = find_recipe("cursor").unwrap();
     assert_eq!(cursor.oauth_mode, OauthMode::CustomScheme);
+    let slack = find_recipe("slack").unwrap();
+    assert_eq!(slack.oauth_mode, OauthMode::Loopback);
+    for id in [
+        "cursor",
+        "vscode",
+        "discord",
+        "claude-desktop",
+        "slack",
+        "telegram",
+    ] {
+        let r = find_recipe(id).unwrap();
+        assert!(!r.detect.is_empty(), "{id} has no detect paths");
+        assert!(!r.executables.is_empty(), "{id} has no executables");
+    }
+    assert!(find_recipe("vs-code").is_err());
 }
 
 #[test]
@@ -344,4 +361,102 @@ fn launcher_generators() {
     assert!(macos_plist(&r, "alt").contains("com.separately.discord.alt"));
     assert!(windows_launcher(&r, "alt").contains("experimental"));
     assert!(badged_svg("Discord", "#f00").contains("#f00"));
+}
+
+#[test]
+fn plan_json_is_a_golden_snapshot() {
+    let base = PathBuf::from("golden");
+    let mut recipe = fixture("fixture");
+    for os in ["linux", "macos", "windows"] {
+        recipe
+            .executables
+            .insert(os.to_string(), vec!["canary".into()]);
+    }
+    recipe.args = vec!["--user-data-dir={profile_dir}".into()];
+    recipe
+        .env
+        .insert("SEPARATELY_PROFILE_DIR".into(), "{profile_dir}".into());
+    let json = plan_json(&recipe, &base, "work", false, None).unwrap();
+    let sep = std::path::MAIN_SEPARATOR.to_string();
+    let esc = sep.replace('\\', "\\\\");
+    let dir = format!("golden{esc}profiles{esc}fixture{esc}work{esc}data");
+    let expected = format!(
+        "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_mode\":\"none\",\"profile\":\"work\"}}\n"
+    );
+    assert_eq!(json, expected);
+    let again = plan_json(&recipe, &base, "work", false, None).unwrap();
+    assert_eq!(json, again);
+    let overridden = plan_json(
+        &recipe,
+        &base,
+        "work",
+        false,
+        Some(Path::new("/opt/canary")),
+    )
+    .unwrap();
+    assert!(overridden.contains("\"binary\":\"/opt/canary\""));
+    if os_key() == "linux" {
+        let sandboxed = plan_json(&recipe, &base, "work", true, None).unwrap();
+        assert!(sandboxed.contains("\"isolation_mode\":\"bubblewrap\""));
+        assert!(sandboxed.contains("\"args\":[\"--ro-bind\","));
+    }
+}
+
+#[test]
+fn bundled_recipes_conform_to_the_exported_schema() {
+    let facts = schema_facts(include_str!("../schemas/recipe-v1.schema.json")).unwrap();
+    assert_eq!(
+        facts.required,
+        vec!["schema", "id", "name", "status", "oauth_mode"]
+    );
+    assert_eq!(
+        facts.properties,
+        vec![
+            "args",
+            "caveats",
+            "detect",
+            "env",
+            "executables",
+            "id",
+            "name",
+            "oauth_mode",
+            "reason",
+            "schema",
+            "shareable_paths",
+            "status"
+        ]
+    );
+    assert_eq!(facts.status, vec!["untested", "tested", "unsupported"]);
+    assert_eq!(facts.oauth_mode, vec!["none", "loopback", "custom-scheme"]);
+    for r in builtin_recipes() {
+        let status = match r.status {
+            Status::Untested => "untested",
+            Status::Tested => "tested",
+            Status::Unsupported => "unsupported",
+        };
+        assert!(facts.status.contains(&status.to_string()));
+        let oauth = match r.oauth_mode {
+            OauthMode::None => "none",
+            OauthMode::Loopback => "loopback",
+            OauthMode::CustomScheme => "custom-scheme",
+        };
+        assert!(facts.oauth_mode.contains(&oauth.to_string()));
+    }
+}
+
+#[test]
+fn doctor_is_read_only_and_reports_a_corrupt_store() {
+    let base = tmp("doctor");
+    std::fs::write(base.join("profiles.json"), "{ not json").unwrap();
+    let report = doctor(&base);
+    assert!(matches!(report.code, 11 | 13), "code {}", report.code);
+    assert!(report
+        .lines
+        .iter()
+        .any(|l| l.starts_with("fail store file:")));
+    assert_eq!(
+        std::fs::read_to_string(base.join("profiles.json")).unwrap(),
+        "{ not json"
+    );
+    assert!(corrupt_backups(&base).is_empty());
 }

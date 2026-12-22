@@ -1,0 +1,18 @@
+schema: 1
+id: telegram
+name: Telegram Desktop
+status: untested
+oauth_mode: loopback
+detect:
+  linux: [/opt/telegram]
+  macos: [/Applications/Telegram.app]
+  windows: [%APPDATA%/Telegram Desktop]
+executables:
+  linux: [telegram-desktop]
+  macos: [/Applications/Telegram.app/Contents/MacOS/Telegram]
+  windows: [Telegram.exe]
+args: [-workdir, {profile_dir}]
+env:
+  SEPARATELY_PROFILE_DIR: "{profile_dir}"
+shareable_paths: []
+caveats: [Telegram Desktop takes -workdir rather than --user-data-dir; not yet tested on a real install]

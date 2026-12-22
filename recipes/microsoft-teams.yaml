@@ -7,5 +7,5 @@ reason: Teams enforces a single-instance lock and account switching is built in;
 executables:
   linux: [teams]
 args: []
-shareable: []
+shareable_paths: []
 caveats: [Use the built-in account switcher]

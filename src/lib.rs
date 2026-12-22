@@ -188,10 +188,11 @@ pub struct Recipe {
     pub status: Status,
     pub oauth_mode: OauthMode,
     pub reason: String,
+    pub detect: BTreeMap<String, Vec<String>>,
     pub executables: BTreeMap<String, Vec<String>>,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    pub shareable: Vec<String>,
+    pub shareable_paths: Vec<String>,
     pub caveats: Vec<String>,
 }
 
@@ -230,10 +231,11 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         status: Status::Untested,
         oauth_mode: OauthMode::None,
         reason: String::new(),
+        detect: BTreeMap::new(),
         executables: BTreeMap::new(),
         args: vec![],
         env: BTreeMap::new(),
-        shareable: vec![],
+        shareable_paths: vec![],
         caveats: vec![],
     };
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
@@ -246,10 +248,10 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         let indented = raw.starts_with(' ') || raw.starts_with('\t');
         let line = raw.trim();
         if indented {
-            if section == "executables" {
+            if section == "executables" || section == "detect" {
                 let (k, v) = line.split_once(':').ok_or_else(|| {
                     invalid(
-                        "executables",
+                        section,
                         line_no,
                         format!("expected 'os: [paths]', got '{line}'"),
                     )
@@ -258,14 +260,19 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                 if !matches!(os, "linux" | "macos" | "windows") {
                     return Err(invalid(os, line_no, "os must be linux, macos or windows"));
                 }
-                if r.executables.contains_key(os) {
+                let map = if section == "detect" {
+                    &mut r.detect
+                } else {
+                    &mut r.executables
+                };
+                if map.contains_key(os) {
                     return Err(invalid(os, line_no, "duplicate os entry"));
                 }
                 let list = inline_list(v);
                 if list.is_empty() {
-                    return Err(invalid(os, line_no, "at least one executable is required"));
+                    return Err(invalid(os, line_no, "at least one path is required"));
                 }
-                r.executables.insert(os.to_string(), list);
+                map.insert(os.to_string(), list);
             } else if section == "env" {
                 let (k, v) = line.split_once(':').ok_or_else(|| {
                     invalid(
@@ -312,6 +319,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         }
         section = match key {
             "executables" => "executables",
+            "detect" => "detect",
             "env" => "env",
             _ => "",
         };
@@ -365,9 +373,9 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                 }
                 r.args = list;
             }
-            "shareable" => r.shareable = inline_list(v),
+            "shareable_paths" => r.shareable_paths = inline_list(v),
             "caveats" => r.caveats = inline_list(v),
-            "executables" | "env" => {}
+            "detect" | "executables" | "env" => {}
             other => return Err(invalid(other, line_no, "unknown key")),
         }
     }
@@ -430,6 +438,13 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             "executables are required",
         ));
     }
+    if r.status != Status::Unsupported && r.detect.is_empty() {
+        return Err(invalid(
+            "detect",
+            at.get("detect").copied().unwrap_or(0),
+            "detect paths are required",
+        ));
+    }
     Ok(r)
 }
 
@@ -443,19 +458,32 @@ pub fn validate_set(recipes: &[Recipe]) -> Result<(), Failure> {
     Ok(())
 }
 
+const RECIPE_SOURCES: [&str; 7] = [
+    include_str!("../recipes/cursor.yaml"),
+    include_str!("../recipes/vscode.yaml"),
+    include_str!("../recipes/discord.yaml"),
+    include_str!("../recipes/claude-desktop.yaml"),
+    include_str!("../recipes/slack.yaml"),
+    include_str!("../recipes/telegram.yaml"),
+    include_str!("../recipes/microsoft-teams.yaml"),
+];
+
 pub fn builtin_recipes() -> Vec<Recipe> {
-    let recipes: Vec<Recipe> = [
-        include_str!("../recipes/cursor.yaml"),
-        include_str!("../recipes/vs-code.yaml"),
-        include_str!("../recipes/discord.yaml"),
-        include_str!("../recipes/claude-desktop.yaml"),
-        include_str!("../recipes/microsoft-teams.yaml"),
-    ]
-    .iter()
-    .map(|t| parse_recipe(t).expect("builtin recipe"))
-    .collect();
+    let recipes: Vec<Recipe> = RECIPE_SOURCES
+        .iter()
+        .map(|t| parse_recipe(t).expect("builtin recipe"))
+        .collect();
     validate_set(&recipes).expect("builtin recipe ids");
     recipes
+}
+
+pub fn check_recipes() -> Result<usize, Failure> {
+    let recipes: Vec<Recipe> = RECIPE_SOURCES
+        .iter()
+        .map(|t| parse_recipe(t))
+        .collect::<Result<Vec<Recipe>, Failure>>()?;
+    validate_set(&recipes)?;
+    Ok(recipes.len())
 }
 
 pub fn find_recipe(id: &str) -> Result<Recipe, Failure> {
@@ -490,6 +518,8 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq)]
 enum Json {
     Null,
+    Bool(bool),
+    Num(i64),
     Str(String),
     Arr(Vec<Json>),
     Obj(BTreeMap<String, Json>),
@@ -509,6 +539,9 @@ fn json_value(b: &[char], i: &mut usize) -> Result<Json, String> {
         Some('[') => json_arr(b, i),
         Some('"') => json_str(b, i).map(Json::Str),
         Some('n') => json_lit(b, i, "null", Json::Null),
+        Some('t') => json_lit(b, i, "true", Json::Bool(true)),
+        Some('f') => json_lit(b, i, "false", Json::Bool(false)),
+        Some(c) if c.is_ascii_digit() || *c == '-' => json_num(b, i),
         Some(c) => Err(format!("unexpected character '{c}' at offset {i}")),
     }
 }
@@ -521,6 +554,24 @@ fn json_lit(b: &[char], i: &mut usize, word: &str, v: Json) -> Result<Json, Stri
         *i += 1;
     }
     Ok(v)
+}
+
+fn json_num(b: &[char], i: &mut usize) -> Result<Json, String> {
+    let start = *i;
+    if b.get(*i) == Some(&'-') {
+        *i += 1;
+    }
+    let digits = *i;
+    while b.get(*i).is_some_and(|c| c.is_ascii_digit()) {
+        *i += 1;
+    }
+    if *i == digits {
+        return Err(format!("expected a number at offset {start}"));
+    }
+    let s: String = b[start..*i].iter().collect();
+    s.parse()
+        .map(Json::Num)
+        .map_err(|_| format!("bad number '{s}'"))
 }
 
 fn json_str(b: &[char], i: &mut usize) -> Result<String, String> {
@@ -692,6 +743,17 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
     Ok(out)
 }
 
+fn parse_json_text(text: &str) -> Result<Json, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let value = json_value(&chars, &mut i)?;
+    json_ws(&chars, &mut i);
+    if i != chars.len() {
+        return Err(format!("trailing input at offset {i}"));
+    }
+    Ok(value)
+}
+
 fn store_path(base: &Path) -> PathBuf {
     base.join("profiles.json")
 }
@@ -730,17 +792,8 @@ pub fn load_store(base: &Path) -> Result<BTreeMap<(String, String), Entry>, Fail
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(corrupt(base, &e.to_string())),
     };
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    let value = match json_value(&chars, &mut i) {
-        Ok(v) => {
-            json_ws(&chars, &mut i);
-            if i == chars.len() {
-                v
-            } else {
-                return Err(corrupt(base, &format!("trailing input at offset {i}")));
-            }
-        }
+    let value = match parse_json_text(&text) {
+        Ok(v) => v,
         Err(why) => return Err(corrupt(base, &why)),
     };
     store_from_json(value).map_err(|why| corrupt(base, &why))
@@ -1120,12 +1173,12 @@ pub fn link_share(
                 format!("'{n}' must be a single directory name"),
             ));
         }
-        if !recipe.shareable.iter().any(|s| s == n) {
+        if !recipe.shareable_paths.iter().any(|s| s == n) {
             return Err(Failure::IsolationBreachRisk {
                 path: dir.join(n),
                 why: format!(
                     "'{n}' is not shareable for {app} (shareable: {})",
-                    recipe.shareable.join(", ")
+                    recipe.shareable_paths.join(", ")
                 ),
             });
         }
@@ -1380,4 +1433,249 @@ fn stage_profile(
     fs::create_dir_all(stage.join("data"))?;
     write_launcher_into(stage, recipe, profile, badge)?;
     Ok(())
+}
+
+fn check_store(base: &Path) -> Result<usize, String> {
+    let path = store_path(base);
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.to_string()),
+    };
+    let value = parse_json_text(&text)?;
+    let entries = store_from_json(value)?;
+    Ok(entries.len())
+}
+
+pub struct SchemaFacts {
+    pub required: Vec<String>,
+    pub properties: Vec<String>,
+    pub status: Vec<String>,
+    pub oauth_mode: Vec<String>,
+}
+
+/// Extracts the parts of recipe-v1.schema.json that the Rust validator
+/// enforces: the required keys, the closed key set and the two enums.
+pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
+    let value = parse_json_text(text).map_err(|why| invalid("schema-file", 0, why))?;
+    let Json::Obj(m) = value else {
+        return Err(invalid("schema-file", 0, "expected an object"));
+    };
+    let list = |v: &Json| -> Vec<String> {
+        match v {
+            Json::Arr(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Json::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    let required = m.get("required").map(list).unwrap_or_default();
+    let props = match m.get("properties") {
+        Some(Json::Obj(p)) => p,
+        _ => return Err(invalid("schema-file", 0, "expected a properties object")),
+    };
+    let enum_of = |name: &str| -> Vec<String> {
+        match props.get(name) {
+            Some(Json::Obj(prop)) => prop.get("enum").map(list).unwrap_or_default(),
+            _ => vec![],
+        }
+    };
+    Ok(SchemaFacts {
+        required,
+        properties: props.keys().cloned().collect(),
+        status: enum_of("status"),
+        oauth_mode: enum_of("oauth_mode"),
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+pub struct Report {
+    pub lines: Vec<String>,
+    pub code: i32,
+}
+
+#[cfg(target_os = "linux")]
+fn platform_checks(lines: &mut Vec<String>) -> bool {
+    let mut missing = false;
+    if let Some(p) = find_on_path("bwrap") {
+        lines.push(format!("ok   bwrap: {}", p.display()));
+    } else {
+        missing = true;
+        lines.push("fail bwrap: not found on PATH (hint: install bubblewrap)".to_string());
+    }
+    if let Some(p) = find_on_path("xdg-dbus-proxy") {
+        lines.push(format!("ok   dbus-proxy: {}", p.display()));
+    } else {
+        missing = true;
+        lines.push(
+            "fail dbus-proxy: xdg-dbus-proxy not found on PATH (hint: install xdg-dbus-proxy)"
+                .to_string(),
+        );
+    }
+    match fs::read_to_string("/proc/sys/user/max_user_namespaces") {
+        Ok(v) if v.trim() == "0" => {
+            missing = true;
+            lines.push(
+                "fail userns: user namespaces are disabled (hint: enable CONFIG_USER_NS)"
+                    .to_string(),
+            );
+        }
+        Ok(_) => lines.push("ok   userns: user namespaces are available".to_string()),
+        Err(_) => {
+            lines.push("warn userns: cannot read /proc/sys/user/max_user_namespaces".to_string());
+        }
+    }
+    match fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") {
+        Ok(v) if v.trim() == "1" => lines.push(
+            "warn apparmor: unprivileged user namespaces are restricted (hint: set kernel.apparmor_restrict_unprivileged_userns=0)".to_string(),
+        ),
+        _ => {}
+    }
+    missing
+}
+
+#[cfg(target_os = "windows")]
+fn platform_checks(lines: &mut Vec<String>) -> bool {
+    let mut missing = false;
+    match std::env::var("ComSpec") {
+        Ok(shell) if Path::new(&shell).is_file() => lines.push(format!("ok   shell: {shell}")),
+        Ok(shell) => {
+            missing = true;
+            lines.push(format!("fail shell: {shell} does not exist"));
+        }
+        Err(_) => {
+            missing = true;
+            lines.push(
+                "fail shell: ComSpec is not set (hint: cmd.exe is needed for .bat launchers)"
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(p) = find_on_path("powershell.exe") {
+        lines.push(format!("ok   powershell: {}", p.display()));
+    } else {
+        lines.push("warn powershell: not found on PATH".to_string());
+    }
+    missing
+}
+
+#[cfg(target_os = "macos")]
+fn platform_checks(lines: &mut Vec<String>) -> bool {
+    if Path::new("/Applications").is_dir() {
+        lines.push("ok   bundles: /Applications is present".to_string());
+    } else {
+        lines.push(
+            "warn bundles: /Applications is not readable; wrapper apps live in the profile directory"
+                .to_string(),
+        );
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn platform_checks(lines: &mut Vec<String>) -> bool {
+    lines.push("warn platform: no platform checks for this OS".to_string());
+    false
+}
+
+/// Read-only health report for the store, the recipe registry and the
+/// platform prerequisites. Exit codes: 0 healthy, 11 missing isolation
+/// dependency, 12 invalid recipe, 13 damaged store.
+pub fn doctor(base: &Path) -> Report {
+    let mut lines = vec![];
+    let mut store_broken = false;
+    let mut recipes_broken = false;
+    match fs::read_dir(base) {
+        Ok(_) => lines.push(format!("ok   store dir: {} is readable", base.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => lines.push(format!(
+            "warn store dir: {} does not exist yet (created on first add)",
+            base.display()
+        )),
+        Err(e) => {
+            store_broken = true;
+            lines.push(format!(
+                "fail store dir: {} cannot be read: {e}",
+                base.display()
+            ));
+        }
+    }
+    match check_store(base) {
+        Ok(0) => lines.push("ok   store file: no profiles yet".to_string()),
+        Ok(n) => lines.push(format!("ok   store file: {n} profile(s)")),
+        Err(why) => {
+            store_broken = true;
+            lines.push(format!("fail store file: profiles.json is invalid: {why}"));
+        }
+    }
+    match check_recipes() {
+        Ok(n) => lines.push(format!("ok   recipes: {n} valid")),
+        Err(f) => {
+            recipes_broken = true;
+            lines.push(format!("fail recipes: {f}"));
+        }
+    }
+    let isolation_missing = platform_checks(&mut lines);
+    let code = if isolation_missing {
+        11
+    } else if recipes_broken {
+        12
+    } else if store_broken {
+        13
+    } else {
+        0
+    };
+    Report { lines, code }
+}
+
+pub fn plan_json(
+    recipe: &Recipe,
+    base: &Path,
+    profile: &str,
+    sandbox: bool,
+    binary_path: Option<&Path>,
+) -> Result<String, Failure> {
+    let spec = build_command(recipe, base, profile, sandbox)?;
+    let binary = match binary_path {
+        Some(p) => p.display().to_string(),
+        None => spec.program.clone(),
+    };
+    let data_dir = profile_dir(base, &recipe.id, profile).join("data");
+    let isolation_mode = if sandbox { "bubblewrap" } else { "flag-only" };
+    let oauth = match recipe.oauth_mode {
+        OauthMode::None => "none",
+        OauthMode::Loopback => "loopback",
+        OauthMode::CustomScheme => "custom-scheme",
+    };
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|a| format!("\"{}\"", json_escape(a)))
+        .collect();
+    let env: Vec<String> = spec
+        .env
+        .iter()
+        .map(|(k, v)| format!("[\"{}\",\"{}\"]", json_escape(k), json_escape(v)))
+        .collect();
+    Ok(format!(
+        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
+        json_escape(&recipe.id),
+        args.join(","),
+        json_escape(&binary),
+        json_escape(&data_dir.to_string_lossy()),
+        env.join(","),
+        isolation_mode,
+        oauth,
+        json_escape(profile),
+    ))
 }

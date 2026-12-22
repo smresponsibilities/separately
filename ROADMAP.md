@@ -94,19 +94,21 @@ Enforced by the maintainer, written down so the decision is not relitigated.
 
 A release tag requires all four layers green: unit/schema, canary app, OS artifacts, and the physical machine matrix. See [docs/testing.md](docs/testing.md).
 
-## Current state (`v0.0.1`) against this plan
+## Current state against this plan
 
-Honest gap list, so the next ticket starts from facts:
+Milestone 0 (`v0.0.1`) is closed: SEP-001 through SEP-005 are implemented and covered by CI on Windows, Linux and macOS. Honest gap list, so the next ticket starts from facts:
 
 | Plan item | Today |
 | --- | --- |
-| Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs`, CI green on Win/Linux/macOS |
+| Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs` + a `canary-app` fixture bin; CI green on Win/Linux/macOS |
 | Typed failures (SEP-002/004) | `Failure` enum with exit codes 10/11/12/13/20/21/30/31; `main` prints `error[CLASS]: detail` and a `hint:` line |
 | Profile store (SEP-003) | `profiles.json` written by temp file + rename, with a `store.lock` taken only via `create_new`; corrupt JSON is moved to `profiles.json.corrupt.<epoch>.bak` and reported |
 | Transactions (SEP-003/004) | `add` stages in a hidden directory and commits by rename; failures roll back with exit `31` |
 | Purge blast radius | `remove --purge` canonicalizes both target and root, has no override (exit `21` outside the root; links are unlinked, never followed), and refuses while the profile `lock` has live PIDs (exit `30`) |
-| Recipe verification (SEP-002/005) | 5 recipes validated strictly (field + line errors, required `oauth_mode`); 4 `untested`, `microsoft-teams` `unsupported` (exit `20`) |
-| Binary resolution | `run` resolves the recipe's candidate or `--binary-path`; missing binary exits `10` listing the checked paths |
+| Recipe verification (SEP-002/005) | 7 recipes validated strictly (field + line errors; required `status`, `oauth_mode`, `detect`): `cursor`, `vscode`, `discord`, `claude-desktop`, `slack`, `telegram` `untested`; `microsoft-teams` `unsupported` (exit `20`). `schemas/recipe-v1.schema.json` exported and pinned by a conformance test |
+| Doctor and JSON plan (SEP-004) | `separately doctor` reports store, recipes and platform prerequisites (exit 0 / 11 / 12 / 13); `plan <app> <profile> [--json]` and `run --dry-run --json` emit one deterministic JSON line, pinned by a golden test |
+| Canary harness (Layer 2) | `canary-app` fixture (single-instance `lock`, `token.txt`, `settings.json` echo) driven by `tests/canary.rs`: same-dir collision, two concurrent profiles with distinct PIDs, purge refused (`30`) while running, purge leaves the other profile intact |
+| Binary resolution (SEP-010) | `run` resolves the recipe's candidates or `--binary-path`; missing binary exits `10` listing the checked paths. No registry/MSIX cache yet |
 | Linux isolation (SEP-021) | `bwrap` still binds the whole host root read-only (`--ro-bind / /`), which leaves the real `$HOME` readable inside the sandbox. Missing: fake `$HOME`, `--die-with-parent`, socket/dbus filtering |
 | Auth denylist (SEP-030) | `link` is whitelist-by-recipe-name with single-name checks, so traversal is refused (exit `12`) and a non-shareable name is `21`; there is still no auth/cookie denylist |
 | Windows identity (SEP-013/014) | `.bat` shim only; AUMID separation is documented as planned, not implemented |

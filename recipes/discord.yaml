@@ -3,6 +3,10 @@ id: discord
 name: Discord
 status: untested
 oauth_mode: custom-scheme
+detect:
+  linux: [/usr/share/discord, ~/.local/share/discord]
+  macos: [/Applications/Discord.app]
+  windows: [%LOCALAPPDATA%/Discord]
 executables:
   linux: [discord]
   macos: [/Applications/Discord.app/Contents/MacOS/Discord]
@@ -10,5 +14,5 @@ executables:
 args: [--user-data-dir={profile_dir}]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable: []
+shareable_paths: []
 caveats: [Updater may ignore user-data-dir; not yet tested on a real install]

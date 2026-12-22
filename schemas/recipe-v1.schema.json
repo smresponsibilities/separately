@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://separately.dev/schemas/recipe-v1.schema.json",
+  "title": "Separately recipe v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "name", "status", "oauth_mode"],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": ["untested", "tested", "unsupported"]
+    },
+    "oauth_mode": {
+      "enum": ["none", "loopback", "custom-scheme"]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detect": {
+      "$ref": "#/$defs/osPaths"
+    },
+    "executables": {
+      "$ref": "#/$defs/osPaths"
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^;&|$`<>()\"'\\\\\\n]*$"
+      }
+    },
+    "env": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z0-9_]+$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "shareable_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "caveats": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "osPaths": {
+      "type": "object",
+      "additionalProperties": false,
+      "propertyNames": {
+        "enum": ["linux", "macos", "windows"]
+      },
+      "patternProperties": {
+        "^(linux|macos|windows)$": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
