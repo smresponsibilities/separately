@@ -85,6 +85,14 @@ pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
     let _ = fs::remove_file(profile_copy(dir, recipe, profile));
 }
 
+pub fn after_commit(_dir: &Path, _recipe: &Recipe, _profile: &str) -> Result<(), Failure> {
+    Ok(())
+}
+
+pub fn check_supported(_target: &Path) -> Result<(), Failure> {
+    Ok(())
+}
+
 /// Fixed inputs for the bubblewrap command line, so the argument order is
 /// testable without a host.
 pub struct SandboxInputs {

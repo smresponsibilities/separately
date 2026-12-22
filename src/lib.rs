@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 mod badge;
 mod platform;
 
-pub use badge::{badge_colour, badged_ico, badged_png, DEFAULT_BADGE};
+pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
@@ -1156,6 +1156,11 @@ pub fn add_profile(
             source: e.to_string(),
         });
     }
+    if let Err(f) = platform::after_commit(&dir, &recipe, profile) {
+        let _ = fs::remove_dir_all(&dir);
+        let _ = save_store(base, &previous);
+        return Err(f);
+    }
     Ok(dir)
 }
 
@@ -1362,7 +1367,10 @@ pub fn resolve_executable(
     }
     let (found, checked) = platform::resolve(recipe);
     match found {
-        Some(p) => Ok(p),
+        Some(p) => {
+            platform::check_supported(&p)?;
+            Ok(p)
+        }
         None => Err(Failure::BinaryNotFound {
             app: recipe.id.clone(),
             checked,
@@ -1488,7 +1496,14 @@ fn write_launcher_into(
     let rgb = badge.and_then(badge_colour).unwrap_or(DEFAULT_BADGE);
     let ico = dir.join("icon.ico");
     fs::write(&ico, badged_ico(rgb))?;
-    platform::write_launcher(dir, recipe, profile, &ico)
+    let p = platform::write_launcher(dir, recipe, profile, &ico)?;
+    #[cfg(target_os = "macos")]
+    {
+        let resources = p.join("Contents").join("Resources");
+        fs::create_dir_all(&resources)?;
+        fs::write(resources.join("icon.icns"), badged_icns(rgb))?;
+    }
+    Ok(p)
 }
 
 fn stage_profile(

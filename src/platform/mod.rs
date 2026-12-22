@@ -42,6 +42,16 @@ pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
     host::remove_launcher(dir, recipe, profile);
 }
 
+/// Post-commit registration (an AppUserModelId key on Windows).
+pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
+    host::after_commit(dir, recipe, profile)
+}
+
+/// The platform's own refusal (a Mac App Store sandboxed bundle).
+pub fn check_supported(target: &Path) -> Result<(), Failure> {
+    host::check_supported(target)
+}
+
 /// Fail-closed sandbox preflight (a no-op outside Linux).
 pub fn preflight_sandbox() -> Result<(), Failure> {
     host::preflight()

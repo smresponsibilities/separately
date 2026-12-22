@@ -17,8 +17,9 @@ use windows::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
+    KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -513,6 +514,79 @@ pub fn write_lnk(
 
 pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
     let _ = fs::remove_file(launcher_path(dir, recipe, profile));
+    let sub = aumid_key(recipe, profile);
+    if let Some(key) = reg_open(HKEY_CURRENT_USER, &sub) {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+    }
+    unsafe {
+        let name = HSTRING::from(sub);
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr()));
+    }
+}
+
+fn aumid_key(recipe: &Recipe, profile: &str) -> String {
+    format!(
+        "Software\\Classes\\AppUserModelId\\Separately.{}.{}",
+        recipe.id, profile
+    )
+}
+
+/// Registers HKCU\Software\Classes\AppUserModelId\Separately.<app>.<profile>
+/// with the profile's display name and badged icon.
+pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
+    let sub = aumid_key(recipe, profile);
+    let icon = dir.join("icon.ico");
+    let display = format!("{} ({})", recipe.name, profile);
+    unsafe {
+        let mut key = HKEY::default();
+        let name = HSTRING::from(sub.as_str());
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(name.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+        .map_err(|e| Failure::PartialSetupRolledBack {
+            step: "aumid".into(),
+            source: e.to_string(),
+        })?;
+        let mut set = |value: &str, data: &str| -> Result<(), String> {
+            let v = HSTRING::from(value);
+            let d = HSTRING::from(data);
+            let bytes: Vec<u8> = d
+                .as_wide()
+                .iter()
+                .flat_map(|c| c.to_le_bytes())
+                .chain([0u8, 0u8])
+                .collect();
+            RegSetValueExW(
+                key,
+                PCWSTR(v.as_ptr()),
+                0,
+                REG_VALUE_TYPE(1),
+                Some(&bytes),
+            )
+            .map_err(|e| format!("SetValue({value}): {e}"))
+        };
+        let icon_s = icon.to_string_lossy().into_owned();
+        let res = set("DisplayName", &display).and_then(|_| set("IconUri", &icon_s));
+        let _ = RegCloseKey(key);
+        res.map_err(|source| Failure::PartialSetupRolledBack {
+            step: "aumid".into(),
+            source,
+        })
+    }
+}
+
+pub fn check_supported(_target: &Path) -> Result<(), Failure> {
+    Ok(())
 }
 
 pub fn preflight() -> Result<(), Failure> {
