@@ -65,6 +65,59 @@ fn list_exits_0() {
 }
 
 #[test]
+fn doctor_reports_healthy_with_tools() {
+    let h = home("doctor-ok");
+    let tools = home("doctor-tools");
+    for name in ["bwrap", "xdg-dbus-proxy"] {
+        std::fs::write(tools.join(name), "#!/bin/sh\n").unwrap();
+    }
+    let out = bin()
+        .args(["doctor"])
+        .env("SEPARATELY_HOME", &h)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(code(&out), 0, "{text}{}", stderr(&out));
+    assert!(text.contains("ok   recipes: 7 valid"), "{text}");
+    assert!(text.contains("ok   store file: no profiles yet"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_exits_11_without_bubblewrap() {
+    let h = home("doctor-missing");
+    let tools = home("doctor-empty");
+    let out = bin()
+        .args(["doctor"])
+        .env("SEPARATELY_HOME", &h)
+        .env("PATH", &tools)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(code(&out), 11, "{text}");
+    assert!(text.contains("fail bwrap:"), "{text}");
+}
+
+#[test]
+fn plan_prints_deterministic_json() {
+    let h = home("plan-json");
+    let a = call(&h, &["plan", "cursor", "work", "--dry-run", "--json"]);
+    assert_eq!(code(&a), 0, "{}", stderr(&a));
+    let b = call(&h, &["run", "cursor", "work", "--dry-run", "--json"]);
+    assert_eq!(code(&b), 0, "{}", stderr(&b));
+    assert_eq!(a.stdout, b.stdout);
+    let text = String::from_utf8_lossy(&a.stdout).into_owned();
+    assert!(
+        text.starts_with("{\"app\":\"cursor\",\"args\":["),
+        "{text}"
+    );
+    assert!(text.contains("\"oauth_mode\":\"custom-scheme\""), "{text}");
+    assert!(text.contains("\"isolation_mode\":\"flag-only\""), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
 fn add_unsupported_exits_20() {
     let h = home("unsupported");
     let out = call(&h, &["add", "microsoft-teams", "work"]);
