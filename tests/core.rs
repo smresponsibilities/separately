@@ -365,7 +365,7 @@ fn launcher_generators() {
 
 #[test]
 fn plan_json_is_a_golden_snapshot() {
-    let base = PathBuf::from("/golden");
+    let base = PathBuf::from("golden");
     let mut recipe = fixture("fixture");
     for os in ["linux", "macos", "windows"] {
         recipe
@@ -379,7 +379,7 @@ fn plan_json_is_a_golden_snapshot() {
     let json = plan_json(&recipe, &base, "work", false, None).unwrap();
     let sep = std::path::MAIN_SEPARATOR.to_string();
     let esc = sep.replace('\\', "\\\\");
-    let dir = format!("{esc}golden{esc}profiles{esc}fixture{esc}work{esc}data");
+    let dir = format!("golden{esc}profiles{esc}fixture{esc}work{esc}data");
     let expected = format!(
         "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_mode\":\"none\",\"profile\":\"work\"}}\n"
     );
