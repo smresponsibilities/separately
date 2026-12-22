@@ -107,7 +107,10 @@ fn sandbox_args_are_a_golden_snapshot() {
         .windows(2)
         .position(|w| w[0] == "--tmpfs" && w[1] == "/home")
         .unwrap();
-    assert!(bind_at + 2 > mask_at, "bind must come after the /tmpfs /home mask");
+    assert!(
+        bind_at + 2 > mask_at,
+        "bind must come after the /tmpfs /home mask"
+    );
     assert_eq!(linked[bind_at + 2], "/home/runner/.config/settings.json");
     with_link.extra_binds.clear();
 }

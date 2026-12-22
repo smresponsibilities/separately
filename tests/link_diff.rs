@@ -23,73 +23,43 @@ fn code(o: &Output) -> i32 {
     o.status.code().unwrap_or(-1)
 }
 
+fn link(h: &PathBuf, share: &str, source: &str, extra: &[&str]) -> Output {
+    let mut args = vec!["link", "cursor", "p1", "--share", share];
+    args.extend_from_slice(extra);
+    args.push("--source");
+    args.push(source);
+    call(h, &args)
+}
+
 #[test]
 fn link_denylist_traversal_and_replace() {
     let h = home("link");
     let src = home("link-src");
+    let source = src.to_str().unwrap();
     fs::write(src.join("settings.json"), "{\"a\":1}").unwrap();
     fs::write(src.join("Cookies"), "secret").unwrap();
     fs::create_dir_all(src.join("Local Storage")).unwrap();
     fs::write(src.join("Local Storage").join("leveldb"), "x").unwrap();
     assert_eq!(code(&call(&h, &["add", "cursor", "p1"])), 0);
 
-    let ok = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "settings.json", "--source",
-            src.to_str().unwrap(),
-        ],
-    );
+    let ok = link(&h, "settings.json", source, &[]);
     assert_eq!(code(&ok), 0, "{}", String::from_utf8_lossy(&ok.stderr));
-
-    let cookies = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "Cookies", "--source",
-            src.to_str().unwrap(),
-        ],
-    );
+    let cookies = link(&h, "Cookies", source, &[]);
     assert_eq!(code(&cookies), 21);
-    let nested = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "Local Storage", "--source",
-            src.to_str().unwrap(),
-        ],
-    );
+    let nested = link(&h, "Local Storage", source, &[]);
     assert_eq!(code(&nested), 21);
-    let allowed = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "Cookies", "--unsafe-allow-auth",
-            "--source", src.to_str().unwrap(),
-        ],
+    let allowed = link(&h, "Cookies", source, &["--unsafe-allow-auth"]);
+    assert_eq!(
+        code(&allowed),
+        0,
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
     );
-    assert_eq!(code(&allowed), 0, "{}", String::from_utf8_lossy(&allowed.stderr));
-    let traversal = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "../settings.json",
-            "--unsafe-allow-auth", "--source", src.to_str().unwrap(),
-        ],
-    );
+    let traversal = link(&h, "../settings.json", source, &["--unsafe-allow-auth"]);
     assert_eq!(code(&traversal), 21, "traversal is never bypassed");
-
-    let clobber = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "settings.json", "--source",
-            src.to_str().unwrap(),
-        ],
-    );
-    assert_eq!(code(&clobber), 0, "identical relink is idempotent");
-    let replaced = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "settings.json", "--replace",
-            "--source", src.to_str().unwrap(),
-        ],
-    );
+    let clobber = link(&h, "settings.json", source, &[]);
+    assert_eq!(code(&clobber), 0, "an identical relink is idempotent");
+    let replaced = link(&h, "settings.json", source, &["--replace"]);
     assert_eq!(code(&replaced), 0);
 }
 
@@ -98,16 +68,16 @@ fn diff_classifies_without_leaking_contents() {
     let h = home("diff");
     let src = home("diff-src");
     let secret = "CANARY-SECRET-0123456789";
-    fs::write(src.join("settings.json"), format!("{{\"token\":\"{secret}\"}}")).unwrap();
+    let settings = src.join("settings.json");
+    fs::write(&settings, format!("{{\"token\":\"{secret}\"}}")).unwrap();
     assert_eq!(code(&call(&h, &["add", "cursor", "p1"])), 0);
-    let link = call(
-        &h,
-        &[
-            "link", "cursor", "p1", "--share", "settings.json", "--source",
-            src.to_str().unwrap(),
-        ],
+    let linked = link(&h, "settings.json", src.to_str().unwrap(), &[]);
+    assert_eq!(
+        code(&linked),
+        0,
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
     );
-    assert_eq!(code(&link), 0, "{}", String::from_utf8_lossy(&link.stderr));
 
     let d1 = call(&h, &["diff", "cursor", "p1", "--json"]);
     assert_eq!(code(&d1), 0, "{}", String::from_utf8_lossy(&d1.stderr));
@@ -115,7 +85,7 @@ fn diff_classifies_without_leaking_contents() {
     assert!(t1.contains("\"class\":\"linked\""), "{t1}");
     assert!(!t1.contains(secret), "contents must not leak");
 
-    fs::write(src.join("settings.json"), format!("{{\"token\":\"{secret}\",\"b\":2}}")).unwrap();
+    fs::write(&settings, format!("{{\"token\":\"{secret}\",\"b\":2}}")).unwrap();
     let d2 = call(&h, &["diff", "cursor", "p1"]);
     assert_eq!(code(&d2), 0);
     let t2 = String::from_utf8_lossy(&d2.stdout).into_owned();
@@ -125,15 +95,25 @@ fn diff_classifies_without_leaking_contents() {
     let data = h.join("profiles").join("cursor").join("p1").join("data");
     let unlink = call(
         &h,
-        &["unlink", "cursor", "p1", "--share", "settings.json", "--copy"],
+        &[
+            "unlink",
+            "cursor",
+            "p1",
+            "--share",
+            "settings.json",
+            "--copy",
+        ],
     );
-    assert_eq!(code(&unlink), 0, "{}", String::from_utf8_lossy(&unlink.stderr));
-    assert!(fs::symlink_metadata(data.join("settings.json"))
-        .unwrap()
-        .file_type()
-        .is_file());
     assert_eq!(
-        fs::read_to_string(src.join("settings.json")).unwrap(),
+        code(&unlink),
+        0,
+        "{}",
+        String::from_utf8_lossy(&unlink.stderr)
+    );
+    let copied = fs::symlink_metadata(data.join("settings.json")).unwrap();
+    assert!(copied.file_type().is_file());
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
         format!("{{\"token\":\"{secret}\",\"b\":2}}"),
         "the source file is untouched"
     );
