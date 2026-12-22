@@ -42,6 +42,12 @@ Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\sep
 
 See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, `shareable` config paths, `caveats`. Unsupported recipes must give a `reason` and are refused.
 
+## Plan
+
+- [ROADMAP.md](ROADMAP.md) — architecture target (workspace split) and milestones `v0.0.1` → `v0.4.0` with per-ticket acceptance criteria, plus the scope kill gates.
+- [docs/testing.md](docs/testing.md) — the four verification layers: unit/schema, canary app, OS artifacts, physical machine matrix.
+- [docs/failure-model.md](docs/failure-model.md) — exit-code taxonomy and the safety invariants every change must preserve.
+
 ## Limits
 
 Not a security sandbox (bubblewrap wrapping is optional and not app-tested), not a browser wrapper, and single-instance apps that ignore profile arguments are marked unsupported rather than faked.

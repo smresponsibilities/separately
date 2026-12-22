@@ -1,0 +1,111 @@
+# Separately — Engineering Plan
+
+Run the same desktop app twice with separate logins and separate taskbar/dock identity on Windows, Linux, and macOS. Recipe-driven, CLI-first, no account, no telemetry.
+
+## Product invariant
+
+Separately touches `$HOME`, `%APPDATA%`, shortcuts, and OS shell state. It therefore never trades correctness for convenience:
+
+- **Never silently downgrade isolation.** If a recipe needs `bwrap` and `bwrap` cannot run, abort. Launching the bare app would open the primary account.
+- **Never leave half-made state.** `add`, `remove`, and `link` either complete or roll back; a corrupt store is backed up, never overwritten.
+- **Always machine-readable failure.** Every failure maps to one exit code and one remediation line (see [docs/failure-model.md](docs/failure-model.md)).
+
+## Architecture target
+
+| Crate | Owns | Must not |
+| --- | --- | --- |
+| `separately-core` | Profile state store, transaction/rollback engine, launch planning, error + exit-code taxonomy | Contain OS-specific code, print, or call `exit` |
+| `separately-recipes` | Schema-v1 model, parser, validation, builtin recipes, JSON Schema export | Know about profiles or the filesystem layout |
+| `separately-platform` | Windows `.lnk`/AUMID/registry, Linux `bwrap` + `.desktop` + `xdg-dbus-proxy`, macOS wrapper `.app`, badged icon generation | Decide policy or safety rules |
+| `separately-cli` | Argument parsing, text/JSON output, exit-code mapping; produces the `separately` binary | Reimplement logic that belongs in core |
+| `separately-tray` (M4) | Thin tray UI over the same core API | Have its own launch path |
+
+Rules that keep the split honest:
+
+- One launch path. The CLI, the tray, and generated shortcuts all resolve to the same core call, so a bug fixed once is fixed everywhere.
+- Deterministic output. Ordered maps (`BTreeMap`) only, no timestamps, no locale-dependent formatting, no host paths outside the plan's declared fields. Same input ⇒ identical `plan --dry-run` bytes.
+- The binary stays named `separately`. `.desktop` `Exec=`, `.bat`, wrapper `.app` launchers, and every doc reference `separately run ...`, so the workspace split is internal only.
+
+## Milestone 0 — Core engine, schema-v1 recipes, dry-run CLI (`v0.0.1`)
+
+Ship a deterministic planner that validates recipes and prints exact launch plans without touching the host.
+
+| ID | Scope | Acceptance |
+| --- | --- | --- |
+| **SEP-001** | Workspace scaffold (`core`, `recipes`, `platform`, `cli`) + CI (`fmt`, `clippy -D warnings`, `test` on Win/Linux/macOS) | Green matrix on `windows-latest`, `ubuntu-latest`, `macos-latest`; release binary under 10 MB |
+| **SEP-002** | `recipe-v1` schema (YAML/JSON): `id`, `os`, `detect`, `isolation_mode`, `flags`, `env`, `shareable_paths`, `oauth_mode`, `status`, `limitations` | Invalid recipe fails with the exact field path and line; `recipe-v1.schema.json` exported for PR checks |
+| **SEP-003** | Deterministic profile store (`profiles.json`, atomic write via temp file + rename, lockfile for concurrent runs) | Corrupt JSON triggers backup + structured error instead of overwrite; concurrent CLI runs serialize |
+| **SEP-004** | Profile lifecycle CLI (`add`, `list`, `doctor`, `plan --dry-run`, `remove --purge`) | `--dry-run` emits a deterministic launch spec: binary path, args, env, mounts, shortcut target |
+| **SEP-005** | Six verified seed recipes (`cursor`, `vscode`, `claude-desktop`, `discord`, `slack`, `telegram`) + one explicit `unsupported` (`ms-teams`) | `separately add ms-teams work` refuses with reason and exit code `20` |
+
+## Milestone 1 — Windows native isolation and taskbar identity (`v0.1.0`)
+
+Win the Windows 10/11 lane first: zero binary copying, real taskbar separation.
+
+| ID | Scope | Acceptance |
+| --- | --- | --- |
+| **SEP-010** | Binary resolver: registry uninstall keys, `%LOCALAPPDATA%`, `PATH`, and `Get-AppxPackage` cache for MSIX apps | Resolves deterministically or exits `10` (`BINARY_NOT_FOUND`) listing the paths it checked |
+| **SEP-011** | Isolation launcher: `--user-data-dir`, isolated `APPDATA`/`LOCALAPPDATA`, optional per-profile `HTTP_PROXY`/`HTTPS_PROXY` | Two launches of the Chromium fixture give two PIDs and separate storage trees |
+| **SEP-012** | Badged `.ico` generator: extract base icon, overlay corner dot/ring, pure Rust (`image` + `ico`) | Deterministic pixels for a given input icon + badge colour; cached per profile |
+| **SEP-013** | `.lnk` generator setting `PKEY_AppUserModel_ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5`), `RelaunchCommand`, `RelaunchDisplayNameResource`, `RelaunchIconResource` | CI reads the `.lnk` through `IPropertyStore` and matches AUMID + relaunch metadata exactly |
+| **SEP-014** | Window-stamper sidecar for MSIX/stubborn Electron apps: match PID command line, stamp AUMID + `WM_SETICON`, register `HKCU\Software\Classes\AppUserModelId\...`, exit with the profile | Closing the profile tears down the sidecar within 1 s, zero orphans |
+
+## Milestone 2 — Linux `bwrap` engine and desktop integration (`v0.2.0`)
+
+The polished "dual apps" engine, on unprivileged user namespaces instead of SUID Firejail.
+
+| ID | Scope | Acceptance |
+| --- | --- | --- |
+| **SEP-020** | Preflight probe: `bwrap --version`, `xdg-dbus-proxy`, kernel `CONFIG_USER_NS`, Ubuntu AppArmor userns restriction | `doctor` names the restriction and the distro fix, or falls back to flag-only mode when the recipe allows it |
+| **SEP-021** | `bwrap` builder: isolated fake `$HOME`, `--die-with-parent`, read-only `/usr` + `/etc`, selective Wayland/X11 socket, PipeWire audio, `/dev/dri`, `LANG` + fontconfig passthrough | Golden snapshots pin argument order; no real `~/.config` is reachable |
+| **SEP-022** | Filtered session bus via `xdg-dbus-proxy` (`--filter`: `org.freedesktop.portal.Desktop`, `.Documents`, `.Notifications`) | Proxy dies with the app; file pickers and links open the host browser |
+| **SEP-023** | `.desktop` + badged `.png`/`.svg` in `~/.local/share/applications/` with unique `StartupWMClass` / `--class` | `desktop-file-validate` clean; GNOME/KDE/Sway docks do not merge icons |
+
+## Milestone 3 — Selective config sync and OAuth guardrails (`v0.3.0`)
+
+Fix the two UX breakages every existing cloner ignores.
+
+| ID | Scope | Acceptance |
+| --- | --- | --- |
+| **SEP-030** | `separately link`: share whitelisted non-auth files (`settings.json`, `keybindings.json`, `.cursorrules`, `claude_desktop_config.json`), block auth/token/cookie paths | Sharing `Cookies`, `Local Storage`, `Session Storage`, `Keychain` fails hard without `--unsafe-allow-auth` |
+| **SEP-031** | Drift inspector: `separately diff <app> <profile>` | Shows linked vs. diverged files without reading or printing secret values |
+| **SEP-032** | OAuth redirect helper: detect custom URI schemes (`discord://`, `claude://`, `cursor://`), offer `--auth-browser-profile` or a single-instance pause before first login | The warning appears before the user clicks "Sign In", not after account #1 is hijacked |
+
+## Milestone 4 — macOS soft-clones, tray UI, distribution (`v0.4.0`)
+
+| ID | Scope | Acceptance |
+| --- | --- | --- |
+| **SEP-040** | macOS wrapper `.app`: distinct `CFBundleIdentifier`, tinted `.icns`, invokes the unmodified binary with isolated data flags; `_MASReceipt` apps skipped | Upstream updates never break the wrapper; Spotlight/Dock show two apps |
+| **SEP-041** | Thin cross-platform tray: running profiles, disk usage per profile, Launch / Purge / Create | Idle RAM under 30 MB; every action calls the same core API as the CLI |
+| **SEP-042** | Recipe-to-docs generator: compile `recipes/*.yaml` into `/separately/apps/<slug>/` + compatibility matrix | CI fails if the published matrix diverges from `recipes/` |
+| **SEP-043** | Distribution: WinGet, Scoop, Homebrew Cask, AUR, `.deb`/AppImage, SignPath Foundation OSS signing | Tagged release with SHA-256 checksums and SBOM |
+
+## Scope kill gates
+
+Enforced by the maintainer, written down so the decision is not relitigated.
+
+- **Gate 1 — no binary patching on day 1.** If an app needs DLL/`dylib` injection or a broken code signature (MS Teams, Mac App Store containers), mark it `unsupported` in `recipes/` and move on. Never derail the architecture for the hardest 10%.
+- **Gate 2 — SmartScreen/AV wall.** If unsigned GitHub `.exe` releases trigger heavy SmartScreen or Defender false positives after `v0.1.0`, do WinGet/Scoop plus SignPath signing *before* building a GUI. No UPX or injection-flavoured packing.
+- **Gate 3 — traction check at `v0.2.0`** (Windows + Linux CLI shipped). Publish to `r/linux`, `r/windows11`, `r/cursor`, `r/ClaudeAI`, Show HN, with 10 verified recipes.
+  - **Pass:** external PRs or issues asking for specific recipes, or reporting taskbar/Wayland edge cases → proceed to M3 and M4.
+  - **Fail/pivot:** users only care about Cursor, Claude, and VS Code and ignore generic cloning → narrow the product and docs to multi-account AI/dev workspace profiles, where config sync is the killer feature, instead of maintaining 50 fragile consumer chat recipes.
+
+## Release gate
+
+A release tag requires all four layers green: unit/schema, canary app, OS artifacts, and the physical machine matrix. See [docs/testing.md](docs/testing.md).
+
+## Current state (`v0.0.1`) against this plan
+
+Honest gap list, so the next ticket starts from facts:
+
+| Plan item | Today |
+| --- | --- |
+| Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs`. No CI workflow at all |
+| Typed failures (SEP-002/004) | Every function returns `Result<_, String>`; `main` prints `error: {e}` and `exit(1)` for all classes. Unsupported apps do not exit `20` |
+| Profile store (SEP-003) | No `profiles.json`; state is the filesystem plus a per-profile `profile.json`. Not atomic, not locked |
+| Transactions (SEP-003/004) | `add` creates the directory, then writes metadata, then the launcher: a launcher failure leaves a directory behind |
+| Purge blast radius | `remove --purge` calls `remove_dir_all` on the computed path with no canonicalize/nesting assertion and no running-profile check (no exit `30`) |
+| Linux isolation (SEP-021) | `bwrap` binds the whole host root read-only (`--ro-bind / /`), which leaves the real `$HOME` readable inside the sandbox. Missing: fake `$HOME`, `--die-with-parent`, socket/dbus filtering |
+| Auth denylist (SEP-030) | `link` is whitelist-by-recipe-name, so traversal is refused, but there is no auth/cookie denylist and no realpath check |
+| Windows identity (SEP-013/014) | `.bat` shim only; AUMID separation is documented as planned, not implemented |
+| Recipe verification (SEP-005) | 5 recipes, all `untested` except `microsoft-teams` (`unsupported`) |
