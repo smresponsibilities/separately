@@ -4,26 +4,26 @@ Proprietary apps (Discord, Claude, Cursor) cannot be bundled or logged into insi
 
 ## Layer 1 — Unit and schema tests (offline, every commit)
 
-- **Recipe conformance.** Every file in `recipes/` validates against `recipe-v1.schema.json`. Additionally enforce: unique `id`, valid semver constraints, no unescaped shell metacharacters in `flags`/`args`, and mandatory `oauth_mode` + `limitations`.
-- **Golden command snapshots.** Snapshot the exact argv and env map from `separately plan --dry-run` per OS. Argument order is part of the contract: `bubblewrap` binds in sequence, so a reordered bind is a behaviour change and must fail.
+- **Recipe conformance.** Every bundled recipe validates against `schemas/recipe-v1.schema.json`; a test parses the schema and pins its required keys, closed key set and enums to the Rust validator, and every recipe's `status`/`oauth_mode` must exist in those enums. The parser itself enforces unique `id`, slug ids, known OSes, no unescaped shell metacharacters in `args`, and mandatory `status`, `oauth_mode` and `detect`.
+- **Golden command snapshots.** `plan_json` is pinned to one golden JSON line (keys sorted: `app`, `args`, `binary`, `data_dir`, `env`, `isolation_mode`, `oauth_mode`, `profile`), and the CLI must emit the same bytes for `plan` and `run --dry-run --json`. Argument order is part of the contract: `bubblewrap` binds in sequence, so a reordered bind is a behaviour change and must fail.
 - **Icon determinism.** Hash generated `.ico`/`.png` output from a fixed synthetic PNG fixture, so Windows, Linux, and macOS runners produce the same bytes.
 - **Denylist tests.** `separately link` rejects path traversal (`../Cookies`), symlink escapes, and auth/cookie files on every OS path separator.
 
 ## Layer 2 — Canary app integration harness (in CI)
 
-`fixtures/canary-app` is a ~100-line Rust binary that behaves like a real desktop app on all three runners:
+`src/bin/canary-app.rs` is a small fixture binary (it ships beside `separately` and behaves like a real desktop app on all three runners):
 
-- Takes `--user-data-dir` (or falls back to `$APPDATA`/`$HOME`) and holds a **single-instance lockfile** inside it. A second launch with the same data dir prints `LOCK_COLLISION` and exits `1`.
-- Writes a sentinel (`account=work` vs `account=personal`) to its isolated state folder and reads a shared `settings.json`.
+- Takes `--user-data-dir <dir>` (required) and optional `--token` / `--hold-ms` (env `CANARY_TOKEN` / `CANARY_HOLD_MS` as fallback), and holds a **single-instance lockfile** inside the data dir. A second launch with the same data dir prints `LOCK_COLLISION` and exits `1`.
+- Writes `token.txt` (the sentinel: `one` vs `two`) into its isolated data dir and echoes `settings.json` on its `READY` line.
 
-Scenarios, all asserted in CI:
+Scenarios asserted in CI (`tests/canary.rs`):
 
 | # | Scenario | Assertion |
 | --- | --- | --- |
-| 1 | Launch `canary-app` for `p1` and `p2` concurrently | Both alive, distinct PIDs, non-overlapping directories |
-| 2 | Mutate `settings.json` in `p1` | `p2` sees the change when linked; `p1/token.txt` stays invisible to `p2` |
-| 3 | Kill `p1` | Lockfile, `xdg-dbus-proxy`, and the Windows AUMID stamper exit within 2 s, no orphans |
-| 4 | `separately remove canary p1 --purge` | `p1` data dir and shortcut gone; `p2`, the real `$HOME` and `%APPDATA%` untouched |
+| 1 | Two canary launches on one data dir | Second prints `LOCK_COLLISION` and exits `1`; lock is released by the first |
+| 2 | `separately run` `p1` and `p2` concurrently against the canary | Both alive, two distinct PIDs, separate `token.txt` files (`one`, `two`) |
+| 3 | `separately remove cursor p1 --purge` while `p1` runs | Refused with exit `30` (`PROFILE_LOCKED`) |
+| 4 | `separately remove cursor p1 --purge` after `p1` exits | `p1` data dir gone, `p2` and its `token.txt` untouched |
 
 ## Layer 3 — OS artifact and sandbox verification (headless CI)
 
