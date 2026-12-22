@@ -92,7 +92,7 @@ impl Failure {
                     .into()
             }
             Failure::IsolationBreachRisk { .. } => {
-                "keep the path inside the managed profiles root, or pass --force-unsafe".into()
+                "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
             }
             Failure::ProfileLocked { .. } => {
                 "close the running profile, or remove its stale lockfile, and re-run".into()
@@ -697,7 +697,17 @@ fn store_path(base: &Path) -> PathBuf {
 }
 
 fn backup_path(base: &Path) -> PathBuf {
-    base.join("profiles.json.bak")
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut candidate = base.join(format!("profiles.json.corrupt.{secs}.bak"));
+    let mut n = 1;
+    while candidate.exists() {
+        candidate = base.join(format!("profiles.json.corrupt.{secs}.{n}.bak"));
+        n += 1;
+    }
+    candidate
 }
 
 fn corrupt(base: &Path, why: &str) -> Failure {
@@ -711,8 +721,8 @@ fn corrupt(base: &Path, why: &str) -> Failure {
     }
 }
 
-/// Loads profiles.json. A corrupt store is moved aside to profiles.json.bak
-/// and reported; it is never overwritten in place.
+/// Loads profiles.json. A corrupt store is moved aside to
+/// profiles.json.corrupt.<epoch>.bak and reported; it is never overwritten.
 pub fn load_store(base: &Path) -> Result<BTreeMap<(String, String), Entry>, Failure> {
     let path = store_path(base);
     let text = match fs::read_to_string(&path) {
@@ -860,6 +870,8 @@ impl StoreLock {
         let pid = std::process::id();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
+            // The lock is only ever taken with create_new, including when a
+            // stale lock was just removed, so exactly one process wins.
             let opened = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -992,8 +1004,11 @@ pub fn add_profile(
     Ok(dir)
 }
 
+/// Verifies that `dir` may be purged: its resolved target must be strictly
+/// inside the managed profiles root, and nothing may be running from it.
+/// There is no override; purge never deletes outside the root.
 fn purge_guard(base: &Path, dir: &Path) -> Result<(), Failure> {
-    if !dir.exists() {
+    if fs::symlink_metadata(dir).is_err() {
         return Ok(());
     }
     let root_path = base.join("profiles");
@@ -1044,13 +1059,24 @@ fn purge_guard(base: &Path, dir: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-pub fn remove_profile(
-    base: &Path,
-    app: &str,
-    profile: &str,
-    purge: bool,
-    force_unsafe: bool,
-) -> Result<(), Failure> {
+/// Deletes a profile directory that purge_guard has already verified. A link
+/// is unlinked, never followed; a real directory is removed recursively.
+fn purge_dir(dir: &Path) -> std::io::Result<()> {
+    let md = fs::symlink_metadata(dir)?;
+    if md.file_type().is_symlink() {
+        #[cfg(windows)]
+        {
+            return fs::remove_dir(dir).or_else(|_| fs::remove_file(dir));
+        }
+        #[cfg(not(windows))]
+        {
+            return fs::remove_file(dir);
+        }
+    }
+    fs::remove_dir_all(dir)
+}
+
+pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Result<(), Failure> {
     let _lock = StoreLock::acquire(base)?;
     let previous = load_store(base)?;
     let key = (app.to_string(), profile.to_string());
@@ -1059,17 +1085,13 @@ pub fn remove_profile(
     }
     let dir = profile_dir(base, app, profile);
     if purge {
-        if let Err(f) = purge_guard(base, &dir) {
-            if !force_unsafe {
-                return Err(f);
-            }
-        }
+        purge_guard(base, &dir)?;
     }
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
-    if purge && dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&dir) {
+    if purge && fs::symlink_metadata(&dir).is_ok() {
+        if let Err(e) = purge_dir(&dir) {
             let _ = save_store(base, &previous);
             return Err(Failure::PartialSetupRolledBack {
                 step: "purge".into(),

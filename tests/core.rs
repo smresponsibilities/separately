@@ -146,11 +146,11 @@ fn add_remove_and_unsupported_refusal() {
     let teams = add_profile(&base, "microsoft-teams", "work", None).unwrap_err();
     assert_eq!(teams.code(), 20);
 
-    remove_profile(&base, "cursor", "work", true, false).unwrap();
+    remove_profile(&base, "cursor", "work", true).unwrap();
     assert!(!dir.exists());
     assert!(load_store(&base).unwrap().is_empty());
 
-    let missing = remove_profile(&base, "cursor", "work", true, false).unwrap_err();
+    let missing = remove_profile(&base, "cursor", "work", true).unwrap_err();
     assert_eq!(missing.code(), 12);
 }
 
@@ -219,18 +219,46 @@ fn rollback_on_failed_add() {
     assert!(leftovers.is_empty(), "staging dirs: {leftovers:?}");
 }
 
+fn corrupt_backups(dir: &Path) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("profiles.json.corrupt.") {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    found
+}
+
 #[test]
 fn corrupt_store_is_backed_up() {
     let base = tmp("corrupt");
     std::fs::write(base.join("profiles.json"), "{ this is not json").unwrap();
     let f = load_store(&base).unwrap_err();
     assert_eq!(f.code(), 13);
-    assert!(matches!(f, Failure::StoreCorrupt { .. }));
+    let backup = match &f {
+        Failure::StoreCorrupt { backup, .. } => backup.clone(),
+        other => panic!("unexpected failure: {other:?}"),
+    };
     assert_eq!(
-        std::fs::read_to_string(base.join("profiles.json.bak")).unwrap(),
+        std::fs::read_to_string(&backup).unwrap(),
         "{ this is not json"
     );
+    assert_eq!(corrupt_backups(&base), vec![backup]);
     assert!(!base.join("profiles.json").exists());
+    // A second corruption keeps the first backup.
+    std::fs::write(base.join("profiles.json"), "{ broken again").unwrap();
+    let again = load_store(&base).unwrap_err();
+    assert_eq!(again.code(), 13);
+    let backups = corrupt_backups(&base);
+    assert_eq!(backups.len(), 2);
+    let kept: Vec<String> = backups
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    assert!(kept.contains(&"{ this is not json".to_string()), "{kept:?}");
+    assert!(kept.contains(&"{ broken again".to_string()), "{kept:?}");
     // The next run starts from a fresh store and succeeds.
     add_profile(&base, "cursor", "work", None).unwrap();
     assert!(load_store(&base).unwrap().len() == 1);
@@ -244,19 +272,32 @@ fn purge_refuses_symlink_outside_root() {
     let dir = base.join("profiles").join("cursor").join("work");
     std::fs::remove_dir_all(&dir).unwrap();
     link_dir(&outside, &dir);
-    let f = remove_profile(&base, "cursor", "work", true, false).unwrap_err();
+    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
     assert_eq!(f.code(), 21);
     assert!(matches!(f, Failure::IsolationBreachRisk { .. }));
     assert!(outside.exists());
     assert!(load_store(&base)
         .unwrap()
         .contains_key(&("cursor".to_string(), "work".to_string())));
-    #[cfg(unix)]
-    {
-        remove_profile(&base, "cursor", "work", true, true).unwrap();
-        assert!(outside.exists());
-        assert!(load_store(&base).unwrap().is_empty());
-    }
+    // Without purge the entry is dropped and the external target is untouched.
+    remove_profile(&base, "cursor", "work", false).unwrap();
+    assert!(load_store(&base).unwrap().is_empty());
+    assert!(outside.exists());
+    assert!(dir.symlink_metadata().is_ok());
+}
+
+#[test]
+fn purge_refuses_dir_under_symlinked_app() {
+    let base = tmp("escape-nested");
+    add_profile(&base, "cursor", "work", None).unwrap();
+    let outside = tmp("escape-nested-outside");
+    let app_dir = base.join("profiles").join("cursor");
+    std::fs::rename(&app_dir, outside.join("cursor")).unwrap();
+    link_dir(&outside.join("cursor"), &app_dir);
+    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
+    assert_eq!(f.code(), 21);
+    assert!(matches!(f, Failure::IsolationBreachRisk { .. }));
+    assert!(outside.join("cursor").join("work").exists());
 }
 
 #[test]
@@ -268,7 +309,7 @@ fn purge_refuses_locked_profile() {
         locked_pids(&base, "cursor", "work"),
         vec![std::process::id()]
     );
-    let f = remove_profile(&base, "cursor", "work", true, false).unwrap_err();
+    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
     assert_eq!(f.code(), 30);
     assert!(matches!(f, Failure::ProfileLocked { .. }));
     let dir = base.join("profiles").join("cursor").join("work");
@@ -278,7 +319,7 @@ fn purge_refuses_locked_profile() {
         .contains_key(&("cursor".to_string(), "work".to_string())));
     unlock_profile(&base, "cursor", "work").unwrap();
     assert!(locked_pids(&base, "cursor", "work").is_empty());
-    remove_profile(&base, "cursor", "work", true, false).unwrap();
+    remove_profile(&base, "cursor", "work", true).unwrap();
     assert!(!dir.exists());
 }
 

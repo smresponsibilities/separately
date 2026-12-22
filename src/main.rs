@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::{exit, Command};
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>]\n  separately run <app> <profile> [--dry-run] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge] [--force-unsafe]");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>]\n  separately run <app> <profile> [--dry-run] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]");
     exit(2)
 }
 
@@ -44,14 +44,12 @@ fn main() {
             value(&args, "--badge").as_deref(),
         )
         .map(|d| format!("created {} (launcher + icon in {})", args[2], d.display()))),
-        Some("remove") if args.len() >= 3 => run(remove_profile(
-            &base,
-            &args[1],
-            &args[2],
-            flag(&args, "--purge"),
-            flag(&args, "--force-unsafe"),
-        )
-        .map(|_| "removed".into())),
+        Some("remove") if args.len() >= 3 => {
+            run(
+                remove_profile(&base, &args[1], &args[2], flag(&args, "--purge"))
+                    .map(|_| "removed".into()),
+            )
+        }
         Some("link") if args.len() >= 3 => {
             let names: Vec<String> = value(&args, "--share")
                 .unwrap_or_default()

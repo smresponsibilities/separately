@@ -117,6 +117,11 @@ fn purge_refuses_escape_exits_21() {
     assert_eq!(code(&out), 21, "{}", stderr(&out));
     assert!(stderr(&out).contains("error[ISOLATION_BREACH_RISK]"));
     assert!(outside.exists());
+    // Without --purge the entry is dropped and the external target survives.
+    let out = call(&h, &["remove", "cursor", "work"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(outside.exists());
+    assert!(dir.symlink_metadata().is_ok());
 }
 
 #[test]
@@ -156,10 +161,36 @@ fn corrupt_store_is_reported_and_backed_up() {
     let out = call(&h, &["add", "cursor", "work"]);
     assert_eq!(code(&out), 13, "{}", stderr(&out));
     assert!(stderr(&out).contains("error[STORE_CORRUPT]"));
-    assert_eq!(
-        std::fs::read_to_string(h.join("profiles.json.bak")).unwrap(),
-        "{ not json"
-    );
+    let backups = corrupt_backups(&h);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), "{ not json");
     let again = call(&h, &["add", "cursor", "work"]);
     assert_eq!(code(&again), 0, "{}", stderr(&again));
+}
+
+fn corrupt_backups(dir: &Path) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("profiles.json.corrupt.") {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn read_only_commands_leave_the_store_alone() {
+    let h = home("readonly");
+    std::fs::write(h.join("profiles.json"), "{ not json yet").unwrap();
+    let list = call(&h, &["list"]);
+    assert_eq!(code(&list), 0, "{}", stderr(&list));
+    let plan = call(&h, &["run", "cursor", "work", "--dry-run"]);
+    assert_eq!(code(&plan), 0, "{}", stderr(&plan));
+    assert_eq!(
+        std::fs::read_to_string(h.join("profiles.json")).unwrap(),
+        "{ not json yet"
+    );
+    assert!(corrupt_backups(&h).is_empty());
 }

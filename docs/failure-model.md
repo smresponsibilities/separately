@@ -12,9 +12,9 @@ Every failure maps to one code and one remediation line on stderr. Success print
 | `10` | `BINARY_NOT_FOUND` | App not at the recipe's paths; print checked paths + `--binary-path` hint |
 | `11` | `ENV_UNSUPPORTED` | Missing `bwrap`, restricted `CONFIG_USER_NS`/AppArmor userns, missing Win32 shell API. Never fall back to unsandboxed launch |
 | `12` | `INVALID_INPUT` | Recipe schema violation (names the field and the line), unknown app id, bad profile slug, missing or duplicate profile |
-| `13` | `STORE_CORRUPT` | `profiles.json` is unreadable or invalid; moved aside to `profiles.json.bak` and reported, never overwritten |
+| `13` | `STORE_CORRUPT` | `profiles.json` is unreadable or invalid; moved aside to `profiles.json.corrupt.<epoch>.bak` and reported, never overwritten |
 | `20` | `APP_UNSUPPORTED` | Recipe is `unsupported` (MS Teams, sandboxed App Store container). Refuse rather than corrupt the primary session |
-| `21` | `ISOLATION_BREACH_RISK` | Auth/cookie path linked, or two profiles on one `data_dir`. Hard fail unless `--force-unsafe` |
+| `21` | `ISOLATION_BREACH_RISK` | Auth/cookie path linked, or a purge target resolving outside the managed root. Hard fail; `--purge` never deletes outside the root |
 | `30` | `PROFILE_LOCKED` | Profile running during `remove --purge` or migration; no destructive delete while PIDs are live |
 | `31` | `PARTIAL_SETUP_ROLLED_BACK` | Shortcut, icon, or `profiles.json` write failed mid-create; all artifacts from that attempt were removed |
 
@@ -65,9 +65,9 @@ Since SEP-001/SEP-002/SEP-003:
 
 - `Failure` is a typed enum; `separately` prints `error[CLASS]: detail` plus one `hint:` line and exits with `code()`. `INVALID_INPUT` (12) and `STORE_CORRUPT` (13) were added for recipe/input errors and a damaged store; 10, 11, 20, 21, 30 and 31 are as tabled.
 - Recipes are schema-v1 strict: required `status` and `oauth_mode`, slug ids, known keys and OSes, and no shell metacharacters in `args`; every rejection names the field and the line.
-- Profiles live in `profiles.json`, written by temp file + rename in the same directory. A corrupt store is moved to `profiles.json.bak` and reported; `add`/`remove` take a `store.lock` so concurrent runs serialize.
+- Profiles live in `profiles.json`, written by temp file + rename in the same directory. A corrupt store is moved to `profiles.json.corrupt.<epoch>.bak` (a second corruption keeps the first backup) and reported; `add`/`remove` take a `store.lock`, acquired only through `create_new`, so concurrent runs serialize and stale-lock recovery is exclusive.
 - `add` stages the profile in a hidden directory and commits by rename; any failure rolls the stage and the store back with `31`.
-- `remove --purge` canonicalizes both the target and the managed `profiles` root (so Windows `\\?\` prefixes compare equal), refuses a target that resolves outside the root with `21` (overridable with `--force-unsafe`), and refuses while the profile's `lock` names a live PID with `30`.
+- `remove --purge` canonicalizes both the target and the managed `profiles` root (so Windows `\\?\` prefixes compare equal), refuses a target that resolves outside the root with `21`, and refuses while the profile's `lock` names a live PID with `30`. There is no override on purge: it deletes a link by unlinking it and a directory only after the root check, and `remove` without `--purge` drops the entry while leaving external targets alone.
 - `run` refuses a missing binary with `10` (listing the paths it checked, `--binary-path` overrides), the sandbox without Linux with `11`, and holds the profile `lock` for the child's lifetime.
 
 Still open: SEP-010+ (registry/MSIX resolution, Windows AUMID shortcuts), the Linux `bwrap` builder (SEP-021), auth path denylist (SEP-030) and the macOS wrapper (SEP-040).

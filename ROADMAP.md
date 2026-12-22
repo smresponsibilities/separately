@@ -102,9 +102,9 @@ Honest gap list, so the next ticket starts from facts:
 | --- | --- |
 | Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs`, CI green on Win/Linux/macOS |
 | Typed failures (SEP-002/004) | `Failure` enum with exit codes 10/11/12/13/20/21/30/31; `main` prints `error[CLASS]: detail` and a `hint:` line |
-| Profile store (SEP-003) | `profiles.json` written by temp file + rename, with a `store.lock`; corrupt JSON is moved to `profiles.json.bak` and reported |
+| Profile store (SEP-003) | `profiles.json` written by temp file + rename, with a `store.lock` taken only via `create_new`; corrupt JSON is moved to `profiles.json.corrupt.<epoch>.bak` and reported |
 | Transactions (SEP-003/004) | `add` stages in a hidden directory and commits by rename; failures roll back with exit `31` |
-| Purge blast radius | `remove --purge` canonicalizes both target and root (exit `21` outside the root, `--force-unsafe` overrides) and refuses while the profile `lock` has live PIDs (exit `30`) |
+| Purge blast radius | `remove --purge` canonicalizes both target and root, has no override (exit `21` outside the root; links are unlinked, never followed), and refuses while the profile `lock` has live PIDs (exit `30`) |
 | Recipe verification (SEP-002/005) | 5 recipes validated strictly (field + line errors, required `oauth_mode`); 4 `untested`, `microsoft-teams` `unsupported` (exit `20`) |
 | Binary resolution | `run` resolves the recipe's candidate or `--binary-path`; missing binary exits `10` listing the checked paths |
 | Linux isolation (SEP-021) | `bwrap` still binds the whole host root read-only (`--ro-bind / /`), which leaves the real `$HOME` readable inside the sandbox. Missing: fake `$HOME`, `--die-with-parent`, socket/dbus filtering |
