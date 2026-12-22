@@ -1420,9 +1420,12 @@ pub fn build_command(
             for source in entry.links.values() {
                 let p = PathBuf::from(source);
                 let s = p.to_string_lossy().into_owned();
-                if ["/home/", "/root/", "/tmp/", "/run/"]
-                    .iter()
-                    .any(|r| s.starts_with(r))
+                // A link whose source was deleted on the host is skipped: bwrap
+                // would otherwise abort with a raw "Can't find source path".
+                if p.is_file()
+                    && ["/home/", "/root/", "/tmp/", "/run/"]
+                        .iter()
+                        .any(|r| s.starts_with(r))
                 {
                     extra_binds.push(p);
                 }

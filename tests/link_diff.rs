@@ -143,3 +143,34 @@ fn oauth_guardrails_warn_and_acknowledge() {
     let quiet = String::from_utf8_lossy(&run.stderr).into_owned();
     assert!(!quiet.contains("warning:"), "{quiet}");
 }
+
+#[test]
+fn purge_deletes_the_profile_but_not_the_shared_source() {
+    let h = home("purge");
+    let src = home("purge-src");
+    let shared = src.join("settings.json");
+    fs::write(&shared, "{\"keep\":true}").unwrap();
+    assert_eq!(code(&call(&h, &["add", "cursor", "p1"])), 0);
+    let linked = link(&h, "settings.json", src.to_str().unwrap(), &[]);
+    assert_eq!(
+        code(&linked),
+        0,
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let data = h.join("profiles").join("cursor").join("p1");
+    assert!(data.is_dir());
+    let purge = call(&h, &["remove", "cursor", "p1", "--purge"]);
+    assert_eq!(
+        code(&purge),
+        0,
+        "{}",
+        String::from_utf8_lossy(&purge.stderr)
+    );
+    assert!(!data.exists(), "the profile directory is deleted");
+    assert_eq!(
+        fs::read_to_string(&shared).unwrap(),
+        "{\"keep\":true}",
+        "the external shared source is untouched"
+    );
+}
