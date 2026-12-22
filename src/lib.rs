@@ -1018,8 +1018,9 @@ pub fn add_profile(
         }
     }
     if let Some(url) = proxy {
-        let ok =
-            url.starts_with("http://") || url.starts_with("https://") || url.starts_with("socks5://");
+        let ok = url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("socks5://");
         if !ok {
             return Err(invalid(
                 "proxy",
@@ -1557,7 +1558,9 @@ fn peek_entry(base: &Path, app: &str, profile: &str) -> Option<Entry> {
     let text = fs::read_to_string(store_path(base)).ok()?;
     let value = parse_json_text(&text).ok()?;
     let entries = store_from_json(value).ok()?;
-    entries.get(&(app.to_string(), profile.to_string())).cloned()
+    entries
+        .get(&(app.to_string(), profile.to_string()))
+        .cloned()
 }
 
 /// The launch plan plus the profile's stored environment: a per-profile

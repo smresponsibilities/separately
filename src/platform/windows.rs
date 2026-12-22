@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows::core::{GUID, Interface, HSTRING, PCWSTR};
+use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 use windows::Win32::UI::Shell::PropertiesSystem::{
-    InitPropVariantFromString, IPropertyStore, PROPERTYKEY, PROPVARIANT, PropVariantClear,
+    IPropertyStore, InitPropVariantFromString, PropVariantClear, PROPERTYKEY, PROPVARIANT,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
