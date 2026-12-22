@@ -2,6 +2,7 @@ schema: 1
 id: cursor
 name: Cursor
 status: untested
+oauth_mode: custom-scheme
 executables:
   linux: [cursor]
   macos: [/Applications/Cursor.app/Contents/MacOS/Cursor]

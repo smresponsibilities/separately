@@ -2,6 +2,7 @@ schema: 1
 id: discord
 name: Discord
 status: untested
+oauth_mode: custom-scheme
 executables:
   linux: [discord]
   macos: [/Applications/Discord.app/Contents/MacOS/Discord]
