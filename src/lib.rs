@@ -195,11 +195,13 @@ pub struct Recipe {
     pub name: String,
     pub status: Status,
     pub oauth_mode: OauthMode,
+    pub oauth_scheme: String,
     pub reason: String,
     pub detect: BTreeMap<String, Vec<String>>,
     pub executables: BTreeMap<String, Vec<String>>,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub sensitive_paths: Vec<String>,
     pub shareable_paths: Vec<String>,
     pub caveats: Vec<String>,
 }
@@ -238,11 +240,13 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         name: String::new(),
         status: Status::Untested,
         oauth_mode: OauthMode::None,
+        oauth_scheme: String::new(),
         reason: String::new(),
         detect: BTreeMap::new(),
         executables: BTreeMap::new(),
         args: vec![],
         env: BTreeMap::new(),
+        sensitive_paths: vec![],
         shareable_paths: vec![],
         caveats: vec![],
     };
@@ -382,6 +386,8 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                 r.args = list;
             }
             "shareable_paths" => r.shareable_paths = inline_list(v),
+            "sensitive_paths" => r.sensitive_paths = inline_list(v),
+            "oauth_scheme" => r.oauth_scheme = unquote(v),
             "caveats" => r.caveats = inline_list(v),
             "detect" | "executables" | "env" => {}
             other => return Err(invalid(other, line_no, "unknown key")),
@@ -521,6 +527,9 @@ pub struct Entry {
     pub profile: String,
     pub badge: Option<String>,
     pub proxy: Option<String>,
+    pub links: BTreeMap<String, String>,
+    pub link_mode: Option<String>,
+    pub oauth_acknowledged: bool,
     pub status: Status,
 }
 
@@ -700,9 +709,22 @@ fn store_json(entries: &BTreeMap<(String, String), Entry>) -> String {
             .as_deref()
             .map(|p| format!("\"{}\"", json_escape(p)))
             .unwrap_or_else(|| "null".into());
+        let links: Vec<String> = e
+            .links
+            .iter()
+            .map(|(k, v)| format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)))
+            .collect();
+        let link_mode = e
+            .link_mode
+            .as_deref()
+            .map(|m| format!("\"{m}\""))
+            .unwrap_or_else(|| "null".into());
         out.push_str(&format!(
-            "{{\"app\":\"{}\",\"profile\":\"{}\",\"badge\":{},\"proxy\":{},\"status\":\"{}\"}}",
+            "{{\"app\":\"{}\",\"links\":{{{}}},\"link_mode\":{},\"oauth_acknowledged\":{},\"profile\":\"{}\",\"badge\":{},\"proxy\":{},\"status\":\"{}\"}}",
             json_escape(&e.app),
+            links.join(","),
+            link_mode,
+            e.oauth_acknowledged,
             json_escape(&e.profile),
             badge,
             proxy,
@@ -744,6 +766,29 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
             Some(Json::Null) | None => None,
             _ => return Err("proxy must be a string or null".into()),
         };
+        let links = match e.remove("links") {
+            Some(Json::Obj(m)) => {
+                let mut out = BTreeMap::new();
+                for (k, v) in m {
+                    if let Json::Str(s) = v {
+                        out.insert(k, s);
+                    }
+                }
+                out
+            }
+            Some(Json::Null) | None => BTreeMap::new(),
+            _ => return Err("links must be an object".into()),
+        };
+        let link_mode = match e.remove("link_mode") {
+            Some(Json::Str(s)) => Some(s),
+            Some(Json::Null) | None => None,
+            _ => return Err("link_mode must be a string or null".into()),
+        };
+        let oauth_acknowledged = match e.remove("oauth_acknowledged") {
+            Some(Json::Bool(b)) => b,
+            Some(Json::Null) | None => false,
+            _ => return Err("oauth_acknowledged must be a boolean".into()),
+        };
         let status = match take_str(&mut e, "status")?.as_str() {
             "untested" => Status::Untested,
             "tested" => Status::Tested,
@@ -757,6 +802,9 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
                 profile,
                 badge,
                 proxy,
+                links,
+                link_mode,
+                oauth_acknowledged,
                 status,
             },
         );
@@ -1077,6 +1125,9 @@ pub fn add_profile(
             profile: profile.to_string(),
             badge: badge.map(str::to_string),
             proxy: proxy.map(str::to_string),
+            links: BTreeMap::new(),
+            link_mode: None,
+            oauth_acknowledged: false,
             status: recipe.status.clone(),
         },
     );
@@ -1627,7 +1678,597 @@ pub fn plan_json(
         json_escape(&data_dir.to_string_lossy()),
         env.join(","),
         isolation_mode,
+        json_escape(&oauth_guidance(recipe)),
         oauth,
         json_escape(profile),
     ))
+}
+
+pub fn oauth_guidance(recipe: &Recipe) -> String {
+    match recipe.oauth_mode {
+        OauthMode::CustomScheme => {
+            let scheme = if recipe.oauth_scheme.is_empty() {
+                format!("{}://", recipe.id)
+            } else {
+                recipe.oauth_scheme.clone()
+            };
+            format!(
+                "first login opens {scheme} in your default browser: close other {name} instances during sign-in, or copy the callback URL",
+                name = recipe.name
+            )
+        }
+        OauthMode::Loopback => "sign-in completes in your default browser on a local port".to_string(),
+        OauthMode::None => "none".to_string(),
+    }
+}
+
+fn store_snapshot(base: &Path) -> Result<BTreeMap<(String, String), Entry>, String> {
+    let text = match fs::read_to_string(store_path(base)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let value = parse_json_text(&text)?;
+    store_from_json(value)
+}
+
+pub fn oauth_acknowledged(base: &Path, app: &str, profile: &str) -> bool {
+    peek_entry(base, app, profile)
+        .map(|e| e.oauth_acknowledged)
+        .unwrap_or(false)
+}
+
+pub fn running_profiles(base: &Path, app: &str) -> Vec<String> {
+    let mut out = vec![];
+    let Ok(entries) = store_snapshot(base) else {
+        return out;
+    };
+    for (a, p) in entries.keys() {
+        if a == app && !locked_pids(base, a, p).is_empty() {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+pub fn ack_oauth(base: &Path, app: &str, profile: &str) -> Result<(), Failure> {
+    let _lock = StoreLock::acquire(base)?;
+    let previous = load_store(base)?;
+    let key = (app.to_string(), profile.to_string());
+    if !previous.contains_key(&key) {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+    }
+    let mut next = previous.clone();
+    if let Some(e) = next.get_mut(&key) {
+        e.oauth_acknowledged = true;
+    }
+    save_store(base, &next)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+fn is_auth_path(recipe: &Recipe, rel: &str) -> bool {
+    let lower = rel.replace('\\', "/").to_ascii_lowercase();
+    let banned = [
+        "cookies",
+        "local storage",
+        "session storage",
+        "indexeddb",
+        "login data",
+        "web data",
+        "network",
+        "keychain",
+        "keyring",
+        "tokens",
+        "credentials",
+    ];
+    if banned.iter().any(|b| lower.contains(b)) {
+        return true;
+    }
+    if lower.ends_with(".ldb") {
+        return true;
+    }
+    recipe.sensitive_paths.iter().any(|s| {
+        let s = s.to_ascii_lowercase();
+        lower == s || lower.starts_with(&format!("{s}/")) || lower.contains(&format!("/{s}"))
+    })
+}
+
+fn clean_rel(rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() {
+        return None;
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return None;
+    }
+    let s = rel.replace('\\', "/");
+    if s.contains(':') {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for part in s.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            other => out.push(other),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn remove_link(target: &Path) -> std::io::Result<()> {
+    let md = fs::symlink_metadata(target)?;
+    if md.file_type().is_symlink() {
+        #[cfg(windows)]
+        {
+            return fs::remove_dir(target).or_else(|_| fs::remove_file(target));
+        }
+        #[cfg(not(windows))]
+        {
+            return fs::remove_file(target);
+        }
+    }
+    if md.is_dir() {
+        fs::remove_dir_all(target)
+    } else {
+        fs::remove_file(target)
+    }
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
+fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(), Failure> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(source, target).map_err(|e| Failure::PartialSetupRolledBack {
+            step: "link".into(),
+            source: e.to_string(),
+        })?;
+        *mode = Some("symlink".into());
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_file(source, target) {
+            Ok(()) => {
+                *mode = Some("symlink".into());
+                Ok(())
+            }
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                if source.is_dir() {
+                    return Err(Failure::EnvUnsupported {
+                        missing: "directory symlinks need Developer Mode or elevation".into(),
+                        fix: "enable Developer Mode, or unlink --copy".into(),
+                    });
+                }
+                std::fs::hard_link(source, target).map_err(|e| Failure::PartialSetupRolledBack {
+                    step: "link".into(),
+                    source: e.to_string(),
+                })?;
+                *mode = Some("hardlink".into());
+                Ok(())
+            }
+            Err(e) => Err(Failure::PartialSetupRolledBack {
+                step: "link".into(),
+                source: e.to_string(),
+            }),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, target, mode);
+        Err(Failure::EnvUnsupported {
+            missing: "no symlinks on this platform".into(),
+            fix: "use macOS, Linux or Windows".into(),
+        })
+    }
+}
+
+pub struct LinkOptions<'a> {
+    pub names: &'a [String],
+    pub source: Option<&'a Path>,
+    pub replace: bool,
+    pub unsafe_allow_auth: bool,
+}
+
+pub fn link_profile(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    opts: &LinkOptions,
+) -> Result<(Vec<String>, bool), Failure> {
+    let recipe = find_recipe(app)?;
+    let _lock = StoreLock::acquire(base)?;
+    let previous = load_store(base)?;
+    let key = (app.to_string(), profile.to_string());
+    let Some(entry) = previous.get(&key) else {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+    };
+    let data = profile_dir(base, app, profile).join("data");
+    if !data.is_dir() {
+        return Err(invalid(
+            "profile",
+            0,
+            format!("no profile data dir for {app}/{profile}"),
+        ));
+    }
+    let names: Vec<String> = if opts.names.is_empty() {
+        recipe.shareable_paths.clone()
+    } else {
+        opts.names.to_vec()
+    };
+    if names.is_empty() {
+        return Err(invalid("share", 0, "no shareable paths to link".to_string()));
+    }
+    let source_root = match opts.source {
+        Some(s) => s.to_path_buf(),
+        None => base.join("shared").join(app),
+    };
+    if !source_root.is_dir() {
+        return Err(invalid(
+            "source",
+            0,
+            format!("{} is not a directory", source_root.display()),
+        ));
+    }
+    let canonical_source_root =
+        fs::canonicalize(&source_root).map_err(|e| Failure::PartialSetupRolledBack {
+            step: "link".into(),
+            source: e.to_string(),
+        })?;
+    let mut created: Vec<PathBuf> = vec![];
+    let mut links = entry.links.clone();
+    let mut mode: Option<String> = entry.link_mode.clone();
+    let mut failure: Option<Failure> = None;
+    for name in &names {
+        let step = (|| -> Result<(), Failure> {
+            let Some(rel) = clean_rel(name) else {
+                return Err(Failure::IsolationBreachRisk {
+                    path: data.join(name),
+                    why: format!("'{name}' is not a safe relative path"),
+                });
+            };
+            if is_auth_path(&recipe, name) && !opts.unsafe_allow_auth {
+                return Err(Failure::IsolationBreachRisk {
+                    path: data.join(name),
+                    why: format!("'{name}' is an auth or session path (--unsafe-allow-auth)"),
+                });
+            }
+            let source = source_root.join(&rel);
+            if !source.exists() {
+                return Err(invalid(
+                    "share",
+                    0,
+                    format!("{} does not exist", source.display()),
+                ));
+            }
+            let canonical =
+                fs::canonicalize(&source).map_err(|e| Failure::PartialSetupRolledBack {
+                    step: "link".into(),
+                    source: e.to_string(),
+                })?;
+            if !canonical.starts_with(&canonical_source_root) {
+                return Err(Failure::IsolationBreachRisk {
+                    path: source,
+                    why: "resolves outside the source directory".to_string(),
+                });
+            }
+            let target = data.join(&rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| Failure::PartialSetupRolledBack {
+                    step: "link".into(),
+                    source: e.to_string(),
+                })?;
+            }
+            if fs::symlink_metadata(&target).is_ok() {
+                let same = fs::read_link(&target).map(|t| t == source).unwrap_or(false);
+                if !same {
+                    if !opts.replace {
+                        return Err(Failure::IsolationBreachRisk {
+                            path: target,
+                            why: "already exists and differs; pass --replace".to_string(),
+                        });
+                    }
+                    remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
+                        step: "link".into(),
+                        source: e.to_string(),
+                    })?;
+                } else {
+                    links.insert(name.clone(), source.to_string_lossy().into_owned());
+                    return Ok(());
+                }
+            }
+            link_one(&source, &target, &mut mode)?;
+            created.push(target);
+            links.insert(name.clone(), source.to_string_lossy().into_owned());
+            Ok(())
+        })();
+        if let Err(f) = step {
+            failure = Some(f);
+            break;
+        }
+    }
+    if let Some(f) = failure {
+        for t in &created {
+            let _ = remove_link(t);
+        }
+        return Err(f);
+    }
+    let mut next = previous.clone();
+    if let Some(e) = next.get_mut(&key) {
+        e.links = links;
+        e.link_mode = mode.clone();
+    }
+    if let Err(f) = save_store(base, &next) {
+        for t in &created {
+            let _ = remove_link(t);
+        }
+        return Err(Failure::PartialSetupRolledBack {
+            step: "link".into(),
+            source: f.to_string(),
+        });
+    }
+    Ok((names, mode.as_deref() == Some("hardlink")))
+}
+
+pub fn unlink_profile(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    names: &[String],
+    copy: bool,
+) -> Result<Vec<String>, Failure> {
+    let _lock = StoreLock::acquire(base)?;
+    let previous = load_store(base)?;
+    let key = (app.to_string(), profile.to_string());
+    let Some(entry) = previous.get(&key) else {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+    };
+    let data = profile_dir(base, app, profile).join("data");
+    let wanted: Vec<String> = if names.is_empty() {
+        entry.links.keys().cloned().collect()
+    } else {
+        names.to_vec()
+    };
+    let mut links = entry.links.clone();
+    let mut done = vec![];
+    for name in &wanted {
+        let Some(rel) = clean_rel(name) else {
+            return Err(Failure::IsolationBreachRisk {
+                path: data.join(name),
+                why: format!("'{name}' is not a safe relative path"),
+            });
+        };
+        let target = data.join(&rel);
+        if fs::symlink_metadata(&target).is_err() {
+            links.remove(name);
+            continue;
+        }
+        if copy {
+            let is_dir = fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false);
+            if is_dir {
+                return Err(invalid(
+                    "share",
+                    0,
+                    format!("cannot --copy directory '{name}'"),
+                ));
+            }
+            let bytes = fs::read(&target).map_err(|e| Failure::PartialSetupRolledBack {
+                step: "unlink".into(),
+                source: e.to_string(),
+            })?;
+            let tmp = target.with_extension("separately-tmp");
+            fs::write(&tmp, &bytes).map_err(|e| Failure::PartialSetupRolledBack {
+                step: "unlink".into(),
+                source: e.to_string(),
+            })?;
+            remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
+                step: "unlink".into(),
+                source: e.to_string(),
+            })?;
+            fs::rename(&tmp, &target).map_err(|e| Failure::PartialSetupRolledBack {
+                step: "unlink".into(),
+                source: e.to_string(),
+            })?;
+        } else {
+            remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
+                step: "unlink".into(),
+                source: e.to_string(),
+            })?;
+        }
+        links.remove(name);
+        done.push(name.clone());
+    }
+    let mut next = previous.clone();
+    if let Some(e) = next.get_mut(&key) {
+        e.links = links;
+        if e.links.is_empty() {
+            e.link_mode = None;
+        }
+    }
+    save_store(base, &next)?;
+    Ok(done)
+}
+
+pub fn diff_profile(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    json: bool,
+) -> Result<String, Failure> {
+    let recipe = find_recipe(app)?;
+    let previous = load_store(base)?;
+    let key = (app.to_string(), profile.to_string());
+    let Some(entry) = previous.get(&key) else {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+    };
+    let data = profile_dir(base, app, profile).join("data");
+    let source_root = base.join("shared").join(app);
+    let mut names: Vec<String> = recipe.shareable_paths.clone();
+    for k in entry.links.keys() {
+        if !names.contains(k) {
+            names.push(k.clone());
+        }
+    }
+    names.sort();
+    let mut rows: Vec<(String, &str, i64, String, String)> = vec![];
+    for name in &names {
+        let target = data.join(name);
+        let source = match entry.links.get(name) {
+            Some(s) => PathBuf::from(s),
+            None => source_root.join(name),
+        };
+        let mut class = "identical";
+        let mut delta = 0i64;
+        let mut hp = String::new();
+        let mut hs = String::new();
+        match fs::symlink_metadata(&target) {
+            Err(_) => {
+                class = if source.exists() {
+                    "missing_in_profile"
+                } else {
+                    "missing_in_source"
+                };
+            }
+            Ok(m) => {
+                if m.file_type().is_symlink() {
+                    match fs::read_link(&target) {
+                        Ok(d) if d.exists() => {
+                            class = "linked";
+                            hs = fs::read(&d).map(|b| sha256_hex(&b)).unwrap_or_default();
+                        }
+                        _ => class = "broken_link",
+                    }
+                } else if !source.exists() {
+                    class = "missing_in_source";
+                } else if same_file(&target, &source) {
+                    class = "linked";
+                } else {
+                    let pb = fs::read(&target).unwrap_or_default();
+                    let sb = fs::read(&source).unwrap_or_default();
+                    hp = sha256_hex(&pb);
+                    hs = sha256_hex(&sb);
+                    delta = pb.len() as i64 - sb.len() as i64;
+                    class = if hp == hs { "identical" } else { "diverged" };
+                }
+            }
+        }
+        rows.push((name.clone(), class, delta, hp, hs));
+    }
+    if json {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|(n, c, d, hp, hs)| {
+                format!(
+                    "{{\"class\":\"{}\",\"name\":\"{}\",\"sha256_profile\":\"{}\",\"sha256_source\":\"{}\",\"size_delta\":{}}}",
+                    c,
+                    json_escape(n),
+                    hp,
+                    hs,
+                    d
+                )
+            })
+            .collect();
+        Ok(format!("{{\"entries\":[{}]}}\n", items.join(",")))
+    } else {
+        let mut out = String::new();
+        for (n, c, d, ..) in &rows {
+            if *c == "diverged" {
+                out.push_str(&format!("{n}: {c} ({d:+} bytes)\n"));
+            } else {
+                out.push_str(&format!("{n}: {c}\n"));
+            }
+        }
+        Ok(out)
+    }
 }

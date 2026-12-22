@@ -23,9 +23,19 @@
     "oauth_mode": {
       "enum": ["none", "loopback", "custom-scheme"]
     },
+    "oauth_scheme": {
+      "type": "string"
+    },
     "reason": {
       "type": "string",
       "minLength": 1
+    },
+    "sensitive_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "detect": {
       "$ref": "#/$defs/osPaths"
