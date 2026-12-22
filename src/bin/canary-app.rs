@@ -51,6 +51,15 @@ fn main() {
         .unwrap_or_else(|| "default".to_string());
     let _ = fs::write(dir.join("token.txt"), format!("{token}\n"));
     let settings = fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
+    let probe = arg(&args, "--probe-read").or_else(|| std::env::var("CANARY_PROBE_READ").ok());
+    if let Some(p) = probe {
+        let verdict = if std::path::Path::new(&p).exists() {
+            "FOUND"
+        } else {
+            "ENOENT"
+        };
+        let _ = fs::write(dir.join("probe.txt"), format!("{verdict}\n"));
+    }
     println!(
         "READY pid={} token={token} settings={}",
         std::process::id(),

@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 mod badge;
 mod platform;
 
-pub use badge::{badge_colour, badged_ico, DEFAULT_BADGE};
+pub use badge::{badge_colour, badged_ico, badged_png, DEFAULT_BADGE};
+
+#[cfg(target_os = "linux")]
+pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
 
 /// Every failure class maps to one stable exit code (docs/failure-model.md).
 #[derive(Debug, Clone, PartialEq)]
@@ -866,6 +869,13 @@ pub fn profile_dir(base: &Path, app: &str, profile: &str) -> PathBuf {
     base.join("profiles").join(app).join(profile)
 }
 
+/// Where the filtered session bus proxy listens for this profile.
+pub fn dbus_proxy_socket(base: &Path, app: &str, profile: &str) -> PathBuf {
+    profile_dir(base, app, profile)
+        .join("data")
+        .join("dbus-proxy.sock")
+}
+
 fn parse_pids(text: &str) -> Vec<u32> {
     text.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
@@ -1185,10 +1195,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
-    if !purge {
-        let launcher = platform::launcher_path(&dir, &recipe, profile);
-        let _ = fs::remove_file(&launcher);
-    }
+    platform::remove_launcher(&dir, &recipe, profile);
     if purge && fs::symlink_metadata(&dir).is_ok() {
         if let Err(e) = purge_dir(&dir) {
             let _ = save_store(base, &previous);
@@ -1335,7 +1342,10 @@ pub fn build_command(
             checked: vec![],
         })?;
     let fill = |s: &str| s.replace("{profile_dir}", &dir.to_string_lossy());
-    let args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
+    let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
+    if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
+        args.push(format!("--class=separately-{}-{}", recipe.id, profile));
+    }
     let env: Vec<(String, String)> = recipe
         .env
         .iter()
@@ -1348,21 +1358,13 @@ pub fn build_command(
                 fix: "run without --sandbox on macOS and Windows".into(),
             });
         }
-        let mut bargs = vec![
-            "--ro-bind".into(),
-            "/".into(),
-            "/".into(),
-            "--dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-            "--bind".into(),
-            dir.to_string_lossy().into_owned(),
-            dir.to_string_lossy().into_owned(),
-            "--".into(),
-            exe,
-        ];
-        bargs.extend(args);
+        platform::preflight_sandbox()?;
+        let home = dir.join("home");
+        fs::create_dir_all(&home).map_err(|e| Failure::PartialSetupRolledBack {
+            step: "sandbox".into(),
+            source: e.to_string(),
+        })?;
+        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args);
         return Ok(CommandSpec {
             program: "bwrap".into(),
             args: bargs,
@@ -1377,12 +1379,18 @@ pub fn build_command(
 }
 
 pub fn desktop_entry(recipe: &Recipe, profile: &str, icon: &Path) -> String {
+    let class = if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
+        format!(" --class=separately-{}-{}", recipe.id, profile)
+    } else {
+        String::new()
+    };
     format!(
-        "[Desktop Entry]\nType=Application\nName={} ({})\nExec=separately run {} {}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
+        "[Desktop Entry]\nType=Application\nName={} ({})\nExec=separately run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
         recipe.name,
         profile,
         recipe.id,
         profile,
+        class,
         icon.display(),
         recipe.id,
         profile

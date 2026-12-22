@@ -381,7 +381,7 @@ fn plan_json_is_a_golden_snapshot() {
     let esc = sep.replace('\\', "\\\\");
     let dir = format!("golden{esc}profiles{esc}fixture{esc}work{esc}data");
     let expected = format!(
-        "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_mode\":\"none\",\"profile\":\"work\"}}\n"
+        "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\",\"--class=separately-fixture-work\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_mode\":\"none\",\"profile\":\"work\"}}\n"
     );
     assert_eq!(json, expected);
     let again = plan_json(&recipe, &base, "work", false, None).unwrap();

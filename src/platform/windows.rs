@@ -510,3 +510,21 @@ pub fn write_lnk(
         Ok(())
     }
 }
+
+pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
+    let _ = fs::remove_file(launcher_path(dir, recipe, profile));
+}
+
+pub fn preflight() -> Result<(), Failure> {
+    Ok(())
+}
+
+pub fn bwrap_plan(
+    _recipe: &Recipe,
+    _data_dir: &Path,
+    _home: &Path,
+    _exe: &str,
+    _args: Vec<String>,
+) -> Vec<String> {
+    Vec::new()
+}

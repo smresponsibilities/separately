@@ -152,6 +152,20 @@ fn main() {
                     Ok(j) => j,
                     Err(f) => fail(f),
                 };
+                #[cfg(target_os = "linux")]
+                let mut dbus_proxy: Option<DbusProxy> = None;
+                #[cfg(target_os = "linux")]
+                if flag(&args, "--sandbox") {
+                    if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+                        if !addr.is_empty() {
+                            let socket = dbus_proxy_socket(&base, &args[1], &args[2]);
+                            match start_dbus_proxy(&addr, &socket) {
+                                Ok(p) => dbus_proxy = Some(p),
+                                Err(f) => fail(f),
+                            }
+                        }
+                    }
+                }
                 let mut cmd = Command::new(&exe);
                 cmd.args(&spec.args);
                 for (k, v) in &spec.env {
@@ -172,6 +186,8 @@ fn main() {
                             }
                         };
                         job.wait_empty();
+                        #[cfg(target_os = "linux")]
+                        drop(dbus_proxy);
                         let _ = unlock_profile(&base, &args[1], &args[2]);
                         exit(code)
                     }
