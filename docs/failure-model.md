@@ -11,6 +11,8 @@ Every failure maps to one code and one remediation line on stderr. Success print
 | `0` | Success | Action completed *and* verified |
 | `10` | `BINARY_NOT_FOUND` | App not at the recipe's paths; print checked paths + `--binary-path` hint |
 | `11` | `ENV_UNSUPPORTED` | Missing `bwrap`, restricted `CONFIG_USER_NS`/AppArmor userns, missing Win32 shell API. Never fall back to unsandboxed launch |
+| `12` | `INVALID_INPUT` | Recipe schema violation (names the field and the line), unknown app id, bad profile slug, missing or duplicate profile |
+| `13` | `STORE_CORRUPT` | `profiles.json` is unreadable or invalid; moved aside to `profiles.json.bak` and reported, never overwritten |
 | `20` | `APP_UNSUPPORTED` | Recipe is `unsupported` (MS Teams, sandboxed App Store container). Refuse rather than corrupt the primary session |
 | `21` | `ISOLATION_BREACH_RISK` | Auth/cookie path linked, or two profiles on one `data_dir`. Hard fail unless `--force-unsafe` |
 | `30` | `PROFILE_LOCKED` | Profile running during `remove --purge` or migration; no destructive delete while PIDs are live |
@@ -55,8 +57,17 @@ impl Failure {
 3. Nothing in `core` or `platform` calls `exit` or prints; both return typed failures.
 4. When a destructive operation cannot verify its precondition, it refuses with the matching code rather than proceeding.
 
-## Where `v0.0.1` stands
+## Where `v0.0.1` stood, and what changed
 
-The current single crate reports every error as `Result<_, String>` and exits `1`, so the taxonomy above is not yet observable: unsupported apps (exit `20`), missing binaries (exit `10`), and unsafe links (exit `21`) are indistinguishable. `add` is not transactional; `remove --purge` neither canonicalizes nor checks for a running profile; the `bwrap` command has no `--die-with-parent` and still binds the host root read-only.
+In the first cut every error was `Result<_, String>` and `main` exited `1` for all of them, so the taxonomy was not observable, `add` was not transactional, and `remove --purge` neither canonicalized nor checked for a running profile.
 
-SEP-002 through SEP-004 carry that work; the invariants above are the definition of done for them.
+Since SEP-001/SEP-002/SEP-003:
+
+- `Failure` is a typed enum; `separately` prints `error[CLASS]: detail` plus one `hint:` line and exits with `code()`. `INVALID_INPUT` (12) and `STORE_CORRUPT` (13) were added for recipe/input errors and a damaged store; 10, 11, 20, 21, 30 and 31 are as tabled.
+- Recipes are schema-v1 strict: required `status` and `oauth_mode`, slug ids, known keys and OSes, and no shell metacharacters in `args`; every rejection names the field and the line.
+- Profiles live in `profiles.json`, written by temp file + rename in the same directory. A corrupt store is moved to `profiles.json.bak` and reported; `add`/`remove` take a `store.lock` so concurrent runs serialize.
+- `add` stages the profile in a hidden directory and commits by rename; any failure rolls the stage and the store back with `31`.
+- `remove --purge` canonicalizes both the target and the managed `profiles` root (so Windows `\\?\` prefixes compare equal), refuses a target that resolves outside the root with `21` (overridable with `--force-unsafe`), and refuses while the profile's `lock` names a live PID with `30`.
+- `run` refuses a missing binary with `10` (listing the paths it checked, `--binary-path` overrides), the sandbox without Linux with `11`, and holds the profile `lock` for the child's lifetime.
+
+Still open: SEP-010+ (registry/MSIX resolution, Windows AUMID shortcuts), the Linux `bwrap` builder (SEP-021), auth path denylist (SEP-030) and the macOS wrapper (SEP-040).
