@@ -25,10 +25,6 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
     host::resolve(recipe)
 }
 
-pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    host::launcher_path(dir, recipe, profile)
-}
-
 pub fn write_launcher(
     dir: &Path,
     recipe: &Recipe,

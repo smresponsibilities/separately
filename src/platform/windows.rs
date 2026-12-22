@@ -4,9 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows::core::{Interface, GUID, HSTRING, PCWSTR};
+use windows::core::{Interface, GUID, HSTRING, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
