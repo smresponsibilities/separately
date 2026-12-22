@@ -9,6 +9,7 @@ mod badge;
 mod platform;
 
 pub use badge::{badge_colour, badged_ico, badged_png, DEFAULT_BADGE};
+pub use platform::Job;
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
@@ -1713,7 +1714,9 @@ pub fn oauth_guidance(recipe: &Recipe) -> String {
                 name = recipe.name
             )
         }
-        OauthMode::Loopback => "sign-in completes in your default browser on a local port".to_string(),
+        OauthMode::Loopback => {
+            "sign-in completes in your default browser on a local port".to_string()
+        }
         OauthMode::None => "none".to_string(),
     }
 }
