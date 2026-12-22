@@ -38,6 +38,29 @@ pub fn write_launcher(
     host::write_launcher(dir, recipe, profile, icon)
 }
 
+pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
+    host::remove_launcher(dir, recipe, profile);
+}
+
+/// Fail-closed sandbox preflight (a no-op outside Linux).
+pub fn preflight_sandbox() -> Result<(), Failure> {
+    host::preflight()
+}
+
+/// The bubblewrap argv for this profile (empty outside Linux).
+pub fn bwrap_plan(
+    recipe: &Recipe,
+    data_dir: &Path,
+    home: &Path,
+    exe: &str,
+    child_args: Vec<String>,
+) -> Vec<String> {
+    host::bwrap_plan(recipe, data_dir, home, exe, child_args)
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
+
 /// A process-tree tracker (a Windows job object; a no-op elsewhere).
 pub struct Job {
     state: host::JobState,

@@ -16,6 +16,7 @@ fn call(home: &Path, args: &[&str]) -> Output {
     bin()
         .args(args)
         .env("SEPARATELY_HOME", home)
+        .env("XDG_DATA_HOME", home)
         .output()
         .unwrap()
 }
@@ -69,7 +70,13 @@ fn doctor_reports_healthy_with_tools() {
     let h = home("doctor-ok");
     let tools = home("doctor-tools");
     for name in ["bwrap", "xdg-dbus-proxy"] {
-        std::fs::write(tools.join(name), "#!/bin/sh\n").unwrap();
+        let p = tools.join(name);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let out = bin()
         .args(["doctor"])

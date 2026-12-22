@@ -1,0 +1,183 @@
+#![cfg(target_os = "linux")]
+
+use separately::*;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("separately-linux-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn sandbox_args_are_a_golden_snapshot() {
+    let i = SandboxInputs {
+        home: PathBuf::from("/s/home"),
+        data_dir: PathBuf::from("/s/data"),
+        exe: "cursor".into(),
+        args: vec![
+            "--user-data-dir=/s/data".into(),
+            "--class=separately-cursor-work".into(),
+        ],
+        wayland: Some(PathBuf::from("/run/user/1000/wayland-0")),
+        x11: true,
+        dri: true,
+        dbus_host: Some(PathBuf::from("/s/data/dbus-proxy.sock")),
+        dbus_sandbox: Some(PathBuf::from("/run/user/1000/bus")),
+        exe_ro_bind: None,
+        lang: "C.UTF-8".into(),
+    };
+    let plan = sandbox_args(&i);
+    let expected = vec![
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/home",
+        "--tmpfs",
+        "/root",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/run",
+        "--die-with-parent",
+        "--new-session",
+        "--setenv",
+        "HOME",
+        "/home/separately",
+        "--setenv",
+        "XDG_CONFIG_HOME",
+        "/home/separately/.config",
+        "--setenv",
+        "XDG_DATA_HOME",
+        "/home/separately/.local/share",
+        "--setenv",
+        "XDG_CACHE_HOME",
+        "/home/separately/.cache",
+        "--bind",
+        "/s/home",
+        "/home/separately",
+        "--bind",
+        "/s/data",
+        "/s/data",
+        "--bind",
+        "/run/user/1000/wayland-0",
+        "/run/user/1000/wayland-0",
+        "--ro-bind",
+        "/tmp/.X11-unix",
+        "/tmp/.X11-unix",
+        "--ro-bind",
+        "/dev/dri",
+        "/dev/dri",
+        "--bind",
+        "/s/data/dbus-proxy.sock",
+        "/run/user/1000/bus",
+        "--setenv",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "unix:path=/run/user/1000/bus",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        "--",
+        "cursor",
+        "--user-data-dir=/s/data",
+        "--class=separately-cursor-work",
+    ];
+    assert_eq!(plan, expected);
+}
+
+#[test]
+fn sandbox_hides_real_paths_and_shows_the_profile() {
+    if preflight_sandbox().is_err() {
+        return;
+    }
+    let home = tmp("home");
+    let real = tmp("real");
+    fs::create_dir_all(real.join(".ssh")).unwrap();
+    fs::write(real.join(".ssh").join("canary_secret"), "s").unwrap();
+    let add = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args(["add", "cursor", "p1"])
+        .env("SEPARATELY_HOME", &home)
+        .env("XDG_DATA_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(
+        add.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let secret = real.join(".ssh").join("canary_secret");
+    let run = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args([
+            "run",
+            "cursor",
+            "p1",
+            "--binary-path",
+            env!("CARGO_BIN_EXE_canary-app"),
+            "--sandbox",
+        ])
+        .env("SEPARATELY_HOME", &home)
+        .env("CANARY_PROBE_READ", &secret)
+        .env("CANARY_TOKEN", "sandboxed")
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let data = home.join("profiles").join("cursor").join("p1").join("data");
+    assert_eq!(
+        fs::read_to_string(data.join("token.txt")).unwrap().trim(),
+        "sandboxed"
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("probe.txt")).unwrap().trim(),
+        "ENOENT"
+    );
+}
+
+#[test]
+fn desktop_file_validates_when_the_tool_is_present() {
+    let Some(validator) = which("desktop-file-validate") else {
+        return;
+    };
+    let home = tmp("desktop");
+    let add = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args(["add", "cursor", "p1"])
+        .env("SEPARATELY_HOME", &home)
+        .env("XDG_DATA_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(add.status.code(), Some(0));
+    let entry = home
+        .join("applications")
+        .join("separately-cursor-p1.desktop");
+    assert!(entry.is_file(), "{}", entry.display());
+    let text = fs::read_to_string(&entry).unwrap();
+    assert!(text.contains("StartupWMClass=separately-cursor-p1"));
+    assert!(text.contains("--class=separately-cursor-p1"));
+    let check = Command::new(validator).arg(&entry).output().unwrap();
+    assert!(
+        check.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+}

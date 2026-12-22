@@ -135,6 +135,74 @@ fn dib(size: u32, badge: [u8; 3]) -> Vec<u8> {
 
 pub const ICO_SIZES: [u32; 4] = [16, 32, 48, 256];
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for b in data {
+        crc ^= *b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for byte in data {
+        a = (a + *byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let crc = crc32(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+/// A deterministic RGBA .png of the badged glyph at `size` (stored deflate
+/// blocks, so no compressor and no dependency).
+pub fn badged_png(badge: [u8; 3], size: u32) -> Vec<u8> {
+    let px = render(size, badge);
+    let mut raw = Vec::with_capacity((size * (size * 4 + 1)) as usize);
+    for y in 0..size {
+        raw.push(0);
+        for x in 0..size {
+            raw.extend_from_slice(&px[(y * size + x) as usize]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut i = 0usize;
+    while i < raw.len() {
+        let n = (raw.len() - i).min(65535);
+        let last = i + n == raw.len();
+        z.push(if last { 1 } else { 0 });
+        z.extend_from_slice(&(n as u16).to_le_bytes());
+        z.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        z.extend_from_slice(&raw[i..i + n]);
+        i += n;
+    }
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&size.to_be_bytes());
+    ihdr.extend_from_slice(&size.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &ihdr);
+    png_chunk(&mut out, b"IDAT", &z);
+    png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 /// A multi-size .ico: 16, 32, 48 and 256 px, each an uncompressed 32bpp DIB.
 pub fn badged_ico(badge: [u8; 3]) -> Vec<u8> {
     let images: Vec<(u32, Vec<u8>)> = ICO_SIZES.iter().map(|s| (*s, dib(*s, badge))).collect();
