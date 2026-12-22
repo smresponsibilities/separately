@@ -151,16 +151,16 @@ fn invalid_recipe_names_field_and_line() {
 #[test]
 fn add_remove_and_unsupported_refusal() {
     let base = tmp("add");
-    let dir = add_profile(&base, "cursor", "work", Some("#2563eb")).unwrap();
+    let dir = add_profile(&base, "cursor", "work", Some("#2563eb"), None).unwrap();
     assert!(dir.join("icon.svg").exists());
     let store = load_store(&base).unwrap();
     assert!(store.contains_key(&("cursor".to_string(), "work".to_string())));
 
-    let again = add_profile(&base, "cursor", "work", None).unwrap_err();
+    let again = add_profile(&base, "cursor", "work", None, None).unwrap_err();
     assert_eq!(again.code(), 12);
     assert!(matches!(again, Failure::InvalidInput { ref field, .. } if field == "profile"));
 
-    let teams = add_profile(&base, "microsoft-teams", "work", None).unwrap_err();
+    let teams = add_profile(&base, "microsoft-teams", "work", None, None).unwrap_err();
     assert_eq!(teams.code(), 20);
 
     remove_profile(&base, "cursor", "work", true).unwrap();
@@ -224,7 +224,7 @@ fn rollback_on_failed_add() {
     std::fs::create_dir_all(&app_dir).unwrap();
     // A stray file where the profile directory must go makes the commit fail.
     std::fs::write(app_dir.join("work"), "in the way").unwrap();
-    let f = add_profile(&base, "cursor", "work", None).unwrap_err();
+    let f = add_profile(&base, "cursor", "work", None, None).unwrap_err();
     assert_eq!(f.code(), 31);
     assert!(matches!(f, Failure::PartialSetupRolledBack { ref step, .. } if step == "commit"));
     assert!(load_store(&base).unwrap().is_empty());
@@ -277,14 +277,14 @@ fn corrupt_store_is_backed_up() {
     assert!(kept.contains(&"{ this is not json".to_string()), "{kept:?}");
     assert!(kept.contains(&"{ broken again".to_string()), "{kept:?}");
     // The next run starts from a fresh store and succeeds.
-    add_profile(&base, "cursor", "work", None).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
     assert!(load_store(&base).unwrap().len() == 1);
 }
 
 #[test]
 fn purge_refuses_symlink_outside_root() {
     let base = tmp("escape");
-    add_profile(&base, "cursor", "work", None).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
     let outside = tmp("escape-outside");
     let dir = base.join("profiles").join("cursor").join("work");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -306,7 +306,7 @@ fn purge_refuses_symlink_outside_root() {
 #[test]
 fn purge_refuses_dir_under_symlinked_app() {
     let base = tmp("escape-nested");
-    add_profile(&base, "cursor", "work", None).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
     let outside = tmp("escape-nested-outside");
     let app_dir = base.join("profiles").join("cursor");
     std::fs::rename(&app_dir, outside.join("cursor")).unwrap();
@@ -320,7 +320,7 @@ fn purge_refuses_dir_under_symlinked_app() {
 #[test]
 fn purge_refuses_locked_profile() {
     let base = tmp("lock");
-    add_profile(&base, "cursor", "work", None).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
     lock_profile(&base, "cursor", "work", std::process::id()).unwrap();
     assert_eq!(
         locked_pids(&base, "cursor", "work"),
@@ -344,7 +344,7 @@ fn purge_refuses_locked_profile() {
 #[test]
 fn link_share_symlink_and_guard() {
     let base = tmp("link");
-    add_profile(&base, "cursor", "work", None).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
     let made = link_share(&base, "cursor", "work", &["extensions".to_string()]).unwrap();
     assert!(made[0].symlink_metadata().unwrap().file_type().is_symlink());
     let cookies = link_share(&base, "cursor", "work", &["cookies".to_string()]).unwrap_err();
@@ -442,6 +442,85 @@ fn bundled_recipes_conform_to_the_exported_schema() {
         };
         assert!(facts.oauth_mode.contains(&oauth.to_string()));
     }
+}
+
+#[test]
+fn badge_colours_and_ico_are_deterministic() {
+    assert_eq!(badge_colour("#2563eb"), Some([0x25, 0x63, 0xeb]));
+    assert_eq!(badge_colour("red"), Some([0xe1, 0x1d, 0x48]));
+    assert_eq!(badge_colour("Blue"), Some([0x25, 0x63, 0xeb]));
+    assert_eq!(badge_colour("nope"), None);
+    assert_eq!(badge_colour("#12345"), None);
+
+    let blue = [0x25u8, 0x63, 0xeb];
+    let ico = badged_ico(blue);
+    assert_eq!(badged_ico(blue), ico, "badged_ico must be deterministic");
+    assert_ne!(badged_ico([0xff, 0, 0]), ico);
+
+    let count = u16::from_le_bytes([ico[4], ico[5]]);
+    assert_eq!(count, 4);
+    let sizes: Vec<u32> = (0..4)
+        .map(|i| {
+            let dim = ico[6 + i * 16];
+            if dim == 0 {
+                256
+            } else {
+                dim as u32
+            }
+        })
+        .collect();
+    assert_eq!(sizes, vec![16, 32, 48, 256]);
+
+    let e = 6;
+    let len = u32::from_le_bytes([ico[e + 8], ico[e + 9], ico[e + 10], ico[e + 11]]) as usize;
+    let off = u32::from_le_bytes([ico[e + 12], ico[e + 13], ico[e + 14], ico[e + 15]]) as usize;
+    assert!(off + len <= ico.len());
+    let dib = &ico[off..off + len];
+    assert_eq!(u32::from_le_bytes([dib[0], dib[1], dib[2], dib[3]]), 40);
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let p = 40 + ((15 - y) * 16 + x) * 4;
+        [dib[p + 2], dib[p + 1], dib[p], dib[p + 3]]
+    };
+    assert_eq!(pixel(12, 12), [0x25, 0x63, 0xeb, 255], "badge disc");
+    assert_eq!(pixel(8, 8), [0x22, 0x22, 0x22, 255], "glyph body");
+    assert_eq!(pixel(0, 0), [0, 0, 0, 0], "corner is transparent");
+}
+
+#[test]
+fn proxy_is_stored_and_injected_into_the_plan() {
+    let base = tmp("proxy");
+    add_profile(
+        &base,
+        "cursor",
+        "work",
+        None,
+        Some("http://127.0.0.1:8080"),
+    )
+    .unwrap();
+    let store = load_store(&base).unwrap();
+    let entry = store
+        .get(&("cursor".to_string(), "work".to_string()))
+        .unwrap();
+    assert_eq!(entry.proxy.as_deref(), Some("http://127.0.0.1:8080"));
+    let r = find_recipe("cursor").unwrap();
+    let spec = plan_spec(&r, &base, "work", false).unwrap();
+    assert!(spec
+        .env
+        .iter()
+        .any(|(k, v)| k == "HTTP_PROXY" && v == "http://127.0.0.1:8080"));
+    assert!(spec
+        .env
+        .iter()
+        .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8080"));
+    let json = plan_json(&r, &base, "work", false, None).unwrap();
+    assert!(
+        json.contains("[\"HTTP_PROXY\",\"http://127.0.0.1:8080\"]"),
+        "{json}"
+    );
+    let bad_proxy = add_profile(&base, "cursor", "other", None, Some("ftp://x")).unwrap_err();
+    assert_eq!(bad_proxy.code(), 12);
+    let bad_badge = add_profile(&base, "cursor", "other", Some("nope"), None).unwrap_err();
+    assert_eq!(bad_badge.code(), 12);
 }
 
 #[test]

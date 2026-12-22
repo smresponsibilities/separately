@@ -1,0 +1,58 @@
+use crate::{Failure, Recipe};
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as host;
+#[cfg(target_os = "macos")]
+use macos as host;
+#[cfg(target_os = "windows")]
+use windows as host;
+
+pub fn doctor_checks(lines: &mut Vec<String>) -> bool {
+    host::doctor_checks(lines)
+}
+
+/// Resolves the app binary for this OS: the found path, and every location
+/// that was checked on the way.
+pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
+    host::resolve(recipe)
+}
+
+pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
+    host::launcher_path(dir, recipe, profile)
+}
+
+pub fn write_launcher(
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    icon: &Path,
+) -> std::io::Result<PathBuf> {
+    host::write_launcher(dir, recipe, profile, icon)
+}
+
+/// A process-tree tracker (a Windows job object; a no-op elsewhere).
+pub struct Job {
+    state: host::JobState,
+}
+
+impl Job {
+    pub fn new() -> Result<Job, Failure> {
+        host::job_new().map(|state| Job { state })
+    }
+
+    pub fn assign(&self, pid: u32) -> Result<(), Failure> {
+        host::job_assign(&self.state, pid)
+    }
+
+    pub fn wait_empty(&self) {
+        host::job_wait(&self.state);
+    }
+}
