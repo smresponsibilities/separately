@@ -6,6 +6,7 @@ use std::process::Command;
 
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -21,9 +22,7 @@ use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
-use windows::Win32::UI::Shell::PropertiesSystem::{
-    IPropertyStore, InitPropVariantFromString, PropVariantClear, PROPERTYKEY, PROPVARIANT,
-};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 const PKEY_APPUSERMODEL_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY {
@@ -457,15 +456,10 @@ pub fn write_launcher(
 }
 
 unsafe fn set_prop(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> Result<(), String> {
-    let h = HSTRING::from(value);
-    let mut pv = PROPVARIANT::default();
-    InitPropVariantFromString(PCWSTR(h.as_ptr()), &mut pv)
-        .map_err(|e| format!("InitPropVariantFromString: {e}"))?;
-    let r = store
+    let pv = PROPVARIANT::from(value);
+    store
         .SetValue(key, &pv)
-        .map_err(|e| format!("SetValue: {e}"));
-    let _ = PropVariantClear(&mut pv);
-    r
+        .map_err(|e| format!("SetValue: {e}"))
 }
 
 pub fn write_lnk(
