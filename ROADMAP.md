@@ -100,12 +100,13 @@ Honest gap list, so the next ticket starts from facts:
 
 | Plan item | Today |
 | --- | --- |
-| Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs`. No CI workflow at all |
-| Typed failures (SEP-002/004) | Every function returns `Result<_, String>`; `main` prints `error: {e}` and `exit(1)` for all classes. Unsupported apps do not exit `20` |
-| Profile store (SEP-003) | No `profiles.json`; state is the filesystem plus a per-profile `profile.json`. Not atomic, not locked |
-| Transactions (SEP-003/004) | `add` creates the directory, then writes metadata, then the launcher: a launcher failure leaves a directory behind |
-| Purge blast radius | `remove --purge` calls `remove_dir_all` on the computed path with no canonicalize/nesting assertion and no running-profile check (no exit `30`) |
-| Linux isolation (SEP-021) | `bwrap` binds the whole host root read-only (`--ro-bind / /`), which leaves the real `$HOME` readable inside the sandbox. Missing: fake `$HOME`, `--die-with-parent`, socket/dbus filtering |
-| Auth denylist (SEP-030) | `link` is whitelist-by-recipe-name, so traversal is refused, but there is no auth/cookie denylist and no realpath check |
+| Workspace split (SEP-001) | One crate: `src/lib.rs` + `src/main.rs`, CI green on Win/Linux/macOS |
+| Typed failures (SEP-002/004) | `Failure` enum with exit codes 10/11/12/13/20/21/30/31; `main` prints `error[CLASS]: detail` and a `hint:` line |
+| Profile store (SEP-003) | `profiles.json` written by temp file + rename, with a `store.lock` taken only via `create_new`; corrupt JSON is moved to `profiles.json.corrupt.<epoch>.bak` and reported |
+| Transactions (SEP-003/004) | `add` stages in a hidden directory and commits by rename; failures roll back with exit `31` |
+| Purge blast radius | `remove --purge` canonicalizes both target and root, has no override (exit `21` outside the root; links are unlinked, never followed), and refuses while the profile `lock` has live PIDs (exit `30`) |
+| Recipe verification (SEP-002/005) | 5 recipes validated strictly (field + line errors, required `oauth_mode`); 4 `untested`, `microsoft-teams` `unsupported` (exit `20`) |
+| Binary resolution | `run` resolves the recipe's candidate or `--binary-path`; missing binary exits `10` listing the checked paths |
+| Linux isolation (SEP-021) | `bwrap` still binds the whole host root read-only (`--ro-bind / /`), which leaves the real `$HOME` readable inside the sandbox. Missing: fake `$HOME`, `--die-with-parent`, socket/dbus filtering |
+| Auth denylist (SEP-030) | `link` is whitelist-by-recipe-name with single-name checks, so traversal is refused (exit `12`) and a non-shareable name is `21`; there is still no auth/cookie denylist |
 | Windows identity (SEP-013/014) | `.bat` shim only; AUMID separation is documented as planned, not implemented |
-| Recipe verification (SEP-005) | 5 recipes, all `untested` except `microsoft-teams` (`unsupported`) |

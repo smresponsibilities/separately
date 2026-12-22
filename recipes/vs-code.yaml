@@ -2,6 +2,7 @@ schema: 1
 id: vs-code
 name: VS Code
 status: untested
+oauth_mode: custom-scheme
 executables:
   linux: [code]
   macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
