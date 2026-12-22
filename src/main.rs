@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]\n  separately doctor");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]\n  separately doctor");
     exit(2)
 }
 
@@ -49,7 +49,7 @@ fn print_plan(
         );
         return Ok(());
     }
-    let spec = build_command(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox)?;
     let program = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),
@@ -82,6 +82,7 @@ fn main() {
             &args[1],
             &args[2],
             value(&args, "--badge").as_deref(),
+            value(&args, "--proxy").as_deref(),
         )
         .map(|d| format!("created {} (launcher + icon in {})", args[2], d.display()))),
         Some("plan") if args.len() >= 3 => {
@@ -143,8 +144,12 @@ fn main() {
                     Ok(p) => p,
                     Err(f) => fail(f),
                 };
-                let spec = match build_command(&recipe, &base, &args[2], flag(&args, "--sandbox")) {
+                let spec = match plan_spec(&recipe, &base, &args[2], flag(&args, "--sandbox")) {
                     Ok(s) => s,
+                    Err(f) => fail(f),
+                };
+                let job = match Job::new() {
+                    Ok(j) => j,
                     Err(f) => fail(f),
                 };
                 let mut cmd = Command::new(&exe);
@@ -154,7 +159,8 @@ fn main() {
                 }
                 match cmd.spawn() {
                     Ok(mut child) => {
-                        let _ = lock_profile(&base, &args[1], &args[2], child.id());
+                        let _ = job.assign(child.id());
+                        let _ = lock_profile(&base, &args[1], &args[2], std::process::id());
                         let code = match child.wait() {
                             Ok(s) => s.code().unwrap_or(1),
                             Err(e) => {
@@ -165,6 +171,7 @@ fn main() {
                                 })
                             }
                         };
+                        job.wait_empty();
                         let _ = unlock_profile(&base, &args[1], &args[2]);
                         exit(code)
                     }

@@ -1,0 +1,162 @@
+/// Deterministic, dependency-free badge rendering: a named or #RRGGBB colour
+/// overlaid on a generated app glyph, emitted as a multi-size .ico.
+
+pub const DEFAULT_BADGE: [u8; 3] = [0xe1, 0x1d, 0x48];
+
+pub fn badge_colour(spec: &str) -> Option<[u8; 3]> {
+    let s = spec.trim();
+    let named = match s.to_ascii_lowercase().as_str() {
+        "red" => Some([0xe1, 0x1d, 0x48]),
+        "blue" => Some([0x25, 0x63, 0xeb]),
+        "green" => Some([0x16, 0xa3, 0x4a]),
+        "orange" => Some([0xea, 0x58, 0x0c]),
+        "purple" => Some([0x7c, 0x3a, 0xed]),
+        "teal" => Some([0x0d, 0x94, 0x88]),
+        "pink" => Some([0xdb, 0x27, 0x77]),
+        "grey" | "gray" => Some([0x47, 0x55, 0x69]),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn shade(u: f32, v: f32, base: [u8; 3], badge: [u8; 3]) -> Option<[u8; 3]> {
+    let dx = (u - 0.5).abs();
+    let dy = (v - 0.5).abs();
+    let half = 0.5;
+    let corner = 0.16;
+    let inside = if dx <= half - corner || dy <= half - corner {
+        dx <= half && dy <= half
+    } else {
+        let cx = dx - (half - corner);
+        let cy = dy - (half - corner);
+        cx * cx + cy * cy <= corner * corner
+    };
+    if !inside {
+        return None;
+    }
+    let bx = u - 0.78;
+    let by = v - 0.78;
+    let d = (bx * bx + by * by).sqrt();
+    if d <= 0.19 {
+        return Some(badge);
+    }
+    if d <= 0.225 {
+        return Some(base);
+    }
+    let gx = u - 0.5;
+    let gy = v - 0.5;
+    let gd = (gx * gx + gy * gy).sqrt();
+    if (0.15..=0.24).contains(&gd) {
+        return Some([0xff, 0xff, 0xff]);
+    }
+    Some(base)
+}
+
+fn render(size: u32, badge: [u8; 3]) -> Vec<[u8; 4]> {
+    let base = [0x22u8, 0x22, 0x22];
+    let mut px = vec![[0u8; 4]; (size * size) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let u = (x as f32 + (sx as f32 + 0.5) / 4.0) / size as f32;
+                    let v = (y as f32 + (sy as f32 + 0.5) / 4.0) / size as f32;
+                    if let Some(c) = shade(u, v, base, badge) {
+                        r += c[0] as u32;
+                        g += c[1] as u32;
+                        b += c[2] as u32;
+                        hits += 1;
+                    }
+                }
+            }
+            let idx = (y * size + x) as usize;
+            if hits == 0 {
+                px[idx] = [0, 0, 0, 0];
+            } else {
+                px[idx] = [
+                    (r / hits) as u8,
+                    (g / hits) as u8,
+                    (b / hits) as u8,
+                    (hits * 255 / 16) as u8,
+                ];
+            }
+        }
+    }
+    px
+}
+
+fn dib(size: u32, badge: [u8; 3]) -> Vec<u8> {
+    let img = render(size, badge);
+    let mut out = Vec::new();
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(size as i32).to_le_bytes());
+    out.extend_from_slice(&((size * 2) as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    for y in (0..size).rev() {
+        for x in 0..size {
+            let p = img[(y * size + x) as usize];
+            out.push(p[2]);
+            out.push(p[1]);
+            out.push(p[0]);
+            out.push(p[3]);
+        }
+    }
+    let stride = ((size + 31) / 32 * 4) as usize;
+    let mut mask = vec![0u8; stride * size as usize];
+    for y in 0..size {
+        let row = (size - 1 - y) as usize;
+        for x in 0..size {
+            if img[(y * size + x) as usize][3] == 0 {
+                mask[row * stride + (x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    out.extend_from_slice(&mask);
+    out
+}
+
+pub const ICO_SIZES: [u32; 4] = [16, 32, 48, 256];
+
+/// A multi-size .ico: 16, 32, 48 and 256 px, each an uncompressed 32bpp DIB.
+pub fn badged_ico(badge: [u8; 3]) -> Vec<u8> {
+    let images: Vec<(u32, Vec<u8>)> = ICO_SIZES.iter().map(|s| (*s, dib(*s, badge))).collect();
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(images.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * images.len() as u32;
+    for (size, data) in &images {
+        let dim = if *size >= 256 { 0 } else { *size as u8 };
+        out.push(dim);
+        out.push(dim);
+        out.push(0);
+        out.push(0);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += data.len() as u32;
+    }
+    for (_, data) in &images {
+        out.extend_from_slice(data);
+    }
+    out
+}

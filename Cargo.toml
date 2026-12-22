@@ -2,9 +2,21 @@
 name = "separately"
 version = "0.0.1"
 edition = "2021"
+default-run = "separately"
 license = "MIT"
 description = "Run the same desktop app twice with separate logins and taskbar icons. Open-source, recipe-driven profile launcher."
 homepage = "https://shivammahajan.com/separately/"
 repository = "https://github.com/smresponsibilities/separately"
 
 [dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

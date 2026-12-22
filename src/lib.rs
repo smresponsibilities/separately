@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod badge;
+mod platform;
+
+pub use badge::{badge_colour, badged_ico, DEFAULT_BADGE};
+
 /// Every failure class maps to one stable exit code (docs/failure-model.md).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
@@ -512,6 +517,7 @@ pub struct Entry {
     pub app: String,
     pub profile: String,
     pub badge: Option<String>,
+    pub proxy: Option<String>,
     pub status: Status,
 }
 
@@ -686,11 +692,17 @@ fn store_json(entries: &BTreeMap<(String, String), Entry>) -> String {
             .as_deref()
             .map(|b| format!("\"{}\"", json_escape(b)))
             .unwrap_or_else(|| "null".into());
+        let proxy = e
+            .proxy
+            .as_deref()
+            .map(|p| format!("\"{}\"", json_escape(p)))
+            .unwrap_or_else(|| "null".into());
         out.push_str(&format!(
-            "{{\"app\":\"{}\",\"profile\":\"{}\",\"badge\":{},\"status\":\"{}\"}}",
+            "{{\"app\":\"{}\",\"profile\":\"{}\",\"badge\":{},\"proxy\":{},\"status\":\"{}\"}}",
             json_escape(&e.app),
             json_escape(&e.profile),
             badge,
+            proxy,
             status_str(&e.status)
         ));
     }
@@ -724,6 +736,11 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
             Some(Json::Null) | None => None,
             _ => return Err("badge must be a string or null".into()),
         };
+        let proxy = match e.remove("proxy") {
+            Some(Json::Str(s)) => Some(s),
+            Some(Json::Null) | None => None,
+            _ => return Err("proxy must be a string or null".into()),
+        };
         let status = match take_str(&mut e, "status")?.as_str() {
             "untested" => Status::Untested,
             "tested" => Status::Tested,
@@ -736,6 +753,7 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
                 app,
                 profile,
                 badge,
+                proxy,
                 status,
             },
         );
@@ -987,8 +1005,30 @@ pub fn add_profile(
     app: &str,
     profile: &str,
     badge: Option<&str>,
+    proxy: Option<&str>,
 ) -> Result<PathBuf, Failure> {
     slug_profile(profile)?;
+    if let Some(spec) = badge {
+        if badge_colour(spec).is_none() {
+            return Err(invalid(
+                "badge",
+                0,
+                format!("'{spec}' is not a colour name or #RRGGBB"),
+            ));
+        }
+    }
+    if let Some(url) = proxy {
+        let ok = url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("socks5://");
+        if !ok {
+            return Err(invalid(
+                "proxy",
+                0,
+                format!("'{url}' must be an http://, https:// or socks5:// URL"),
+            ));
+        }
+    }
     let recipe = find_recipe(app)?;
     if recipe.status == Status::Unsupported {
         return Err(Failure::AppUnsupported {
@@ -1026,6 +1066,7 @@ pub fn add_profile(
             app: app.to_string(),
             profile: profile.to_string(),
             badge: badge.map(str::to_string),
+            proxy: proxy.map(str::to_string),
             status: recipe.status.clone(),
         },
     );
@@ -1140,9 +1181,14 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     if purge {
         purge_guard(base, &dir)?;
     }
+    let recipe = find_recipe(app)?;
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
+    if !purge {
+        let launcher = platform::launcher_path(&dir, &recipe, profile);
+        let _ = fs::remove_file(&launcher);
+    }
     if purge && fs::symlink_metadata(&dir).is_ok() {
         if let Err(e) = purge_dir(&dir) {
             let _ = save_store(base, &previous);
@@ -1256,28 +1302,14 @@ pub fn resolve_executable(
             checked: vec![p.to_path_buf()],
         });
     }
-    let mut checked = vec![];
-    for candidate in recipe.executables.get(os_key()).into_iter().flatten() {
-        let p = PathBuf::from(candidate);
-        if p.is_absolute() {
-            checked.push(p.clone());
-            if p.is_file() {
-                return Ok(p);
-            }
-        } else if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                let full = dir.join(&p);
-                checked.push(full.clone());
-                if full.is_file() {
-                    return Ok(full);
-                }
-            }
-        }
+    let (found, checked) = platform::resolve(recipe);
+    match found {
+        Some(p) => Ok(p),
+        None => Err(Failure::BinaryNotFound {
+            app: recipe.id.clone(),
+            checked,
+        }),
     }
-    Err(Failure::BinaryNotFound {
-        app: recipe.id.clone(),
-        checked,
-    })
 }
 
 pub fn build_command(
@@ -1394,34 +1426,10 @@ fn write_launcher_into(
     fs::create_dir_all(dir)?;
     let icon = dir.join("icon.svg");
     fs::write(&icon, badged_svg(&recipe.name, badge.unwrap_or("#e11d48")))?;
-    #[cfg(target_os = "linux")]
-    {
-        let p = dir.join(format!("separately-{}-{}.desktop", recipe.id, profile));
-        fs::write(&p, desktop_entry(recipe, profile, &icon))?;
-        return Ok(p);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let app = dir.join(format!("{} ({}).app", recipe.name, profile));
-        fs::create_dir_all(app.join("Contents/MacOS"))?;
-        fs::write(
-            app.join("Contents/Info.plist"),
-            macos_plist(recipe, profile),
-        )?;
-        fs::write(
-            app.join("Contents/MacOS/launch"),
-            format!("#!/bin/sh\nexec separately run {} {}\n", recipe.id, profile),
-        )?;
-        return Ok(app);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let p = dir.join(format!("{}-{}.bat", recipe.id, profile));
-        fs::write(&p, windows_launcher(recipe, profile))?;
-        return Ok(p);
-    }
-    #[allow(unreachable_code)]
-    Ok(icon)
+    let rgb = badge.and_then(badge_colour).unwrap_or(DEFAULT_BADGE);
+    let ico = dir.join("icon.ico");
+    fs::write(&ico, badged_ico(rgb))?;
+    platform::write_launcher(dir, recipe, profile, &ico)
 }
 
 fn stage_profile(
@@ -1492,101 +1500,9 @@ pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
-}
-
 pub struct Report {
     pub lines: Vec<String>,
     pub code: i32,
-}
-
-#[cfg(target_os = "linux")]
-fn platform_checks(lines: &mut Vec<String>) -> bool {
-    let mut missing = false;
-    if let Some(p) = find_on_path("bwrap") {
-        lines.push(format!("ok   bwrap: {}", p.display()));
-    } else {
-        missing = true;
-        lines.push("fail bwrap: not found on PATH (hint: install bubblewrap)".to_string());
-    }
-    if let Some(p) = find_on_path("xdg-dbus-proxy") {
-        lines.push(format!("ok   dbus-proxy: {}", p.display()));
-    } else {
-        missing = true;
-        lines.push(
-            "fail dbus-proxy: xdg-dbus-proxy not found on PATH (hint: install xdg-dbus-proxy)"
-                .to_string(),
-        );
-    }
-    match fs::read_to_string("/proc/sys/user/max_user_namespaces") {
-        Ok(v) if v.trim() == "0" => {
-            missing = true;
-            lines.push(
-                "fail userns: user namespaces are disabled (hint: enable CONFIG_USER_NS)"
-                    .to_string(),
-            );
-        }
-        Ok(_) => lines.push("ok   userns: user namespaces are available".to_string()),
-        Err(_) => {
-            lines.push("warn userns: cannot read /proc/sys/user/max_user_namespaces".to_string());
-        }
-    }
-    match fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") {
-        Ok(v) if v.trim() == "1" => lines.push(
-            "warn apparmor: unprivileged user namespaces are restricted (hint: set kernel.apparmor_restrict_unprivileged_userns=0)".to_string(),
-        ),
-        _ => {}
-    }
-    missing
-}
-
-#[cfg(target_os = "windows")]
-fn platform_checks(lines: &mut Vec<String>) -> bool {
-    let mut missing = false;
-    match std::env::var("ComSpec") {
-        Ok(shell) if Path::new(&shell).is_file() => lines.push(format!("ok   shell: {shell}")),
-        Ok(shell) => {
-            missing = true;
-            lines.push(format!("fail shell: {shell} does not exist"));
-        }
-        Err(_) => {
-            missing = true;
-            lines.push(
-                "fail shell: ComSpec is not set (hint: cmd.exe is needed for .bat launchers)"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(p) = find_on_path("powershell.exe") {
-        lines.push(format!("ok   powershell: {}", p.display()));
-    } else {
-        lines.push("warn powershell: not found on PATH".to_string());
-    }
-    missing
-}
-
-#[cfg(target_os = "macos")]
-fn platform_checks(lines: &mut Vec<String>) -> bool {
-    if Path::new("/Applications").is_dir() {
-        lines.push("ok   bundles: /Applications is present".to_string());
-    } else {
-        lines.push(
-            "warn bundles: /Applications is not readable; wrapper apps live in the profile directory"
-                .to_string(),
-        );
-    }
-    false
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn platform_checks(lines: &mut Vec<String>) -> bool {
-    lines.push("warn platform: no platform checks for this OS".to_string());
-    false
 }
 
 /// Read-only health report for the store, the recipe registry and the
@@ -1625,7 +1541,7 @@ pub fn doctor(base: &Path) -> Report {
             lines.push(format!("fail recipes: {f}"));
         }
     }
-    let isolation_missing = platform_checks(&mut lines);
+    let isolation_missing = platform::doctor_checks(&mut lines);
     let code = if isolation_missing {
         11
     } else if recipes_broken {
@@ -1638,6 +1554,34 @@ pub fn doctor(base: &Path) -> Report {
     Report { lines, code }
 }
 
+fn peek_entry(base: &Path, app: &str, profile: &str) -> Option<Entry> {
+    let text = fs::read_to_string(store_path(base)).ok()?;
+    let value = parse_json_text(&text).ok()?;
+    let entries = store_from_json(value).ok()?;
+    entries
+        .get(&(app.to_string(), profile.to_string()))
+        .cloned()
+}
+
+/// The launch plan plus the profile's stored environment: a per-profile
+/// proxy is injected as HTTP_PROXY / HTTPS_PROXY.
+pub fn plan_spec(
+    recipe: &Recipe,
+    base: &Path,
+    profile: &str,
+    sandbox: bool,
+) -> Result<CommandSpec, Failure> {
+    let mut spec = build_command(recipe, base, profile, sandbox)?;
+    if let Some(entry) = peek_entry(base, &recipe.id, profile) {
+        if let Some(proxy) = entry.proxy {
+            spec.env.push(("HTTP_PROXY".into(), proxy.clone()));
+            spec.env.push(("HTTPS_PROXY".into(), proxy));
+        }
+    }
+    spec.env.sort();
+    Ok(spec)
+}
+
 pub fn plan_json(
     recipe: &Recipe,
     base: &Path,
@@ -1645,7 +1589,7 @@ pub fn plan_json(
     sandbox: bool,
     binary_path: Option<&Path>,
 ) -> Result<String, Failure> {
-    let spec = build_command(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox)?;
     let binary = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),
