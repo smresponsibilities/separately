@@ -98,6 +98,7 @@ pub struct SandboxInputs {
     pub dbus_host: Option<PathBuf>,
     pub dbus_sandbox: Option<PathBuf>,
     pub exe_ro_bind: Option<PathBuf>,
+    pub extra_binds: Vec<PathBuf>,
     pub lang: String,
 }
 
@@ -147,6 +148,10 @@ pub fn sandbox_args(i: &SandboxInputs) -> Vec<String> {
         let s = d.to_string_lossy().into_owned();
         a.extend(["--ro-bind".into(), s.clone(), s]);
     }
+    for p in &i.extra_binds {
+        let s = p.to_string_lossy().into_owned();
+        a.extend(["--bind".into(), s.clone(), s]);
+    }
     if let Some(w) = &i.wayland {
         let s = w.to_string_lossy().into_owned();
         a.extend(["--bind".into(), s.clone(), s]);
@@ -191,6 +196,7 @@ pub fn bwrap_plan(
     home: &Path,
     exe: &str,
     args: Vec<String>,
+    extra_binds: Vec<PathBuf>,
 ) -> Vec<String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok().map(PathBuf::from);
     let wayland = match (&runtime, std::env::var("WAYLAND_DISPLAY").ok()) {
@@ -230,6 +236,7 @@ pub fn bwrap_plan(
         dbus_host,
         dbus_sandbox,
         exe_ro_bind,
+        extra_binds,
         lang,
     };
     sandbox_args(&inputs)

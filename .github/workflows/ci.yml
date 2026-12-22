@@ -26,7 +26,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xdg-dbus-proxy desktop-file-utils
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy desktop-file-utils dbus
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -38,3 +38,6 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Test under a session bus
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- cargo test --workspace --test linux

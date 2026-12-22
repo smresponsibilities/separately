@@ -1415,7 +1415,20 @@ pub fn build_command(
             step: "sandbox".into(),
             source: e.to_string(),
         })?;
-        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args);
+        let mut extra_binds: Vec<PathBuf> = vec![];
+        if let Some(entry) = peek_entry(base, &recipe.id, profile) {
+            for source in entry.links.values() {
+                let p = PathBuf::from(source);
+                let s = p.to_string_lossy().into_owned();
+                if ["/home/", "/root/", "/tmp/", "/run/"]
+                    .iter()
+                    .any(|r| s.starts_with(r))
+                {
+                    extra_binds.push(p);
+                }
+            }
+        }
+        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args, extra_binds);
         return Ok(CommandSpec {
             program: "bwrap".into(),
             args: bargs,

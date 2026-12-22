@@ -28,6 +28,7 @@ fn sandbox_args_are_a_golden_snapshot() {
         dbus_host: Some(PathBuf::from("/s/data/dbus-proxy.sock")),
         dbus_sandbox: Some(PathBuf::from("/run/user/1000/bus")),
         exe_ro_bind: None,
+        extra_binds: vec![],
         lang: "C.UTF-8".into(),
     };
     let plan = sandbox_args(&i);
@@ -91,6 +92,24 @@ fn sandbox_args_are_a_golden_snapshot() {
         "--class=separately-cursor-work",
     ];
     assert_eq!(plan, expected);
+
+    let home_file = PathBuf::from("/home/runner/.config/settings.json");
+    let mut with_link = SandboxInputs {
+        extra_binds: vec![home_file.clone()],
+        ..i
+    };
+    let linked = sandbox_args(&with_link);
+    let bind_at = linked
+        .windows(3)
+        .position(|w| w[0] == "--bind" && w[1] == "/home/runner/.config/settings.json")
+        .expect("linked home file is bound back in");
+    let mask_at = linked
+        .windows(2)
+        .position(|w| w[0] == "--tmpfs" && w[1] == "/home")
+        .unwrap();
+    assert!(bind_at + 2 > mask_at, "bind must come after the /tmpfs /home mask");
+    assert_eq!(linked[bind_at + 2], "/home/runner/.config/settings.json");
+    with_link.extra_binds.clear();
 }
 
 #[test]

@@ -47,15 +47,17 @@ pub fn preflight_sandbox() -> Result<(), Failure> {
     host::preflight()
 }
 
-/// The bubblewrap argv for this profile (empty outside Linux).
+/// The bubblewrap argv for this profile (empty outside Linux). Linked files
+/// recorded by `link` under a masked tree are bound back in as single files.
 pub fn bwrap_plan(
     recipe: &Recipe,
     data_dir: &Path,
     home: &Path,
     exe: &str,
     child_args: Vec<String>,
+    extra_binds: Vec<PathBuf>,
 ) -> Vec<String> {
-    host::bwrap_plan(recipe, data_dir, home, exe, child_args)
+    host::bwrap_plan(recipe, data_dir, home, exe, child_args, extra_binds)
 }
 
 #[cfg(target_os = "linux")]
