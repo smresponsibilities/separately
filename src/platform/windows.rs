@@ -105,7 +105,7 @@ pub fn job_wait(state: &JobState) {
         let mut len = 0u32;
         let ok = unsafe {
             QueryInformationJobObject(
-                Some(job),
+                job,
                 JobObjectBasicAccountingInformation,
                 &mut info as *mut _ as *mut c_void,
                 std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -162,6 +162,7 @@ fn reg_open(root: HKEY, path: &str) -> Option<HKEY> {
             KEY_READ | KEY_WOW64_64KEY,
             &mut key,
         )
+        .ok()
         .ok()?;
     }
     Some(key)

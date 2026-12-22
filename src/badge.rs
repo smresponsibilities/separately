@@ -1,5 +1,5 @@
-/// Deterministic, dependency-free badge rendering: a named or #RRGGBB colour
-/// overlaid on a generated app glyph, emitted as a multi-size .ico.
+//! Deterministic, dependency-free badge rendering: a named or #RRGGBB colour
+//! overlaid on a generated app glyph, emitted as a multi-size .ico.
 
 pub const DEFAULT_BADGE: [u8; 3] = [0xe1, 0x1d, 0x48];
 

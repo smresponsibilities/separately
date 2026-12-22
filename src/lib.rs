@@ -2196,12 +2196,7 @@ pub fn unlink_profile(
     Ok(done)
 }
 
-pub fn diff_profile(
-    base: &Path,
-    app: &str,
-    profile: &str,
-    json: bool,
-) -> Result<String, Failure> {
+pub fn diff_profile(base: &Path, app: &str, profile: &str, json: bool) -> Result<String, Failure> {
     let recipe = find_recipe(app)?;
     let previous = load_store(base)?;
     let key = (app.to_string(), profile.to_string());
@@ -2224,41 +2219,44 @@ pub fn diff_profile(
             Some(s) => PathBuf::from(s),
             None => source_root.join(name),
         };
-        let mut class = "identical";
         let mut delta = 0i64;
         let mut hp = String::new();
         let mut hs = String::new();
-        match fs::symlink_metadata(&target) {
+        let class = match fs::symlink_metadata(&target) {
             Err(_) => {
-                class = if source.exists() {
+                if source.exists() {
                     "missing_in_profile"
                 } else {
                     "missing_in_source"
-                };
+                }
             }
             Ok(m) => {
                 if m.file_type().is_symlink() {
                     match fs::read_link(&target) {
                         Ok(d) if d.exists() => {
-                            class = "linked";
                             hs = fs::read(&d).map(|b| sha256_hex(&b)).unwrap_or_default();
+                            "linked"
                         }
-                        _ => class = "broken_link",
+                        _ => "broken_link",
                     }
                 } else if !source.exists() {
-                    class = "missing_in_source";
+                    "missing_in_source"
                 } else if same_file(&target, &source) {
-                    class = "linked";
+                    "linked"
                 } else {
                     let pb = fs::read(&target).unwrap_or_default();
                     let sb = fs::read(&source).unwrap_or_default();
                     hp = sha256_hex(&pb);
                     hs = sha256_hex(&sb);
                     delta = pb.len() as i64 - sb.len() as i64;
-                    class = if hp == hs { "identical" } else { "diverged" };
+                    if hp == hs {
+                        "identical"
+                    } else {
+                        "diverged"
+                    }
                 }
             }
-        }
+        };
         rows.push((name.clone(), class, delta, hp, hs));
     }
     if json {
