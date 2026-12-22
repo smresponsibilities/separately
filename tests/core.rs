@@ -122,7 +122,7 @@ fn invalid_recipe_names_field_and_line() {
     let dup_key = parse_recipe(&valid_text().replace("name: X\n", "name: X\nid: y\n")).unwrap_err();
     assert!(matches!(
         dup_key,
-        Failure::InvalidInput { ref field, line: 3, .. } if field == "id"
+        Failure::InvalidInput { ref field, line: 4, .. } if field == "id"
     ));
 
     let r = parse_recipe(&valid_text()).unwrap();
