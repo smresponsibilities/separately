@@ -3,6 +3,7 @@ id: cursor
 name: Cursor
 status: untested
 oauth_mode: custom-scheme
+oauth_scheme: cursor://
 detect:
   linux: [/usr/share/cursor, ~/.local/share/cursor]
   macos: [/Applications/Cursor.app]

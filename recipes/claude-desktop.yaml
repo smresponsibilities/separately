@@ -3,6 +3,7 @@ id: claude-desktop
 name: Claude Desktop
 status: untested
 oauth_mode: custom-scheme
+oauth_scheme: claude://
 detect:
   linux: [~/.local/share/claude-desktop]
   macos: [/Applications/Claude.app]

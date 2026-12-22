@@ -3,6 +3,7 @@ id: discord
 name: Discord
 status: untested
 oauth_mode: custom-scheme
+oauth_scheme: discord://
 detect:
   linux: [/usr/share/discord, ~/.local/share/discord]
   macos: [/Applications/Discord.app]

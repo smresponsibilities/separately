@@ -3,6 +3,7 @@ id: vscode
 name: VS Code
 status: untested
 oauth_mode: custom-scheme
+oauth_scheme: vscode://
 detect:
   linux: [/usr/share/code, ~/.vscode]
   macos: [/Applications/Visual Studio Code.app]

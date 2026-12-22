@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> --share a,b\n  separately remove <app> <profile> [--purge]\n  separately doctor");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor");
     exit(2)
 }
 
@@ -26,6 +26,15 @@ fn run(r: Result<String, Failure>) {
         Ok(s) => println!("{s}"),
         Err(f) => fail(f),
     }
+}
+
+fn share_list(args: &[String]) -> Vec<String> {
+    value(args, "--share")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
 }
 
 fn done(r: Result<(), Failure>) {
@@ -106,24 +115,34 @@ fn main() {
             )
         }
         Some("link") if args.len() >= 3 => {
-            let names: Vec<String> = value(&args, "--share")
-                .unwrap_or_default()
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect();
-            if names.is_empty() {
-                usage();
-            }
-            run(link_share(&base, &args[1], &args[2], &names).map(|v| {
-                format!(
-                    "linked {}",
-                    v.iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+            let names = share_list(&args);
+            let source = value(&args, "--source").map(PathBuf::from);
+            let opts = LinkOptions {
+                names: &names,
+                source: source.as_deref(),
+                replace: flag(&args, "--replace"),
+                unsafe_allow_auth: flag(&args, "--unsafe-allow-auth"),
+            };
+            run(link_profile(&base, &args[1], &args[2], &opts).map(|(names, hard)| {
+                let mut line = format!("linked {}", names.join(", "));
+                if hard {
+                    line.push_str(" (hardlinks: Developer Mode is off)");
+                }
+                line
             }));
+        }
+        Some("unlink") if args.len() >= 3 => {
+            let names = share_list(&args);
+            run(
+                unlink_profile(&base, &args[1], &args[2], &names, flag(&args, "--copy"))
+                    .map(|done| format!("unlinked {}", done.join(", "))),
+            );
+        }
+        Some("diff") if args.len() >= 3 => {
+            run(diff_profile(&base, &args[1], &args[2], flag(&args, "--json")));
+        }
+        Some("ack-oauth") if args.len() >= 3 => {
+            run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
         }
         Some("run") if args.len() >= 3 => {
             let recipe = match find_recipe(&args[1]) {
@@ -152,6 +171,30 @@ fn main() {
                     Ok(j) => j,
                     Err(f) => fail(f),
                 };
+                if recipe.oauth_mode == OauthMode::CustomScheme
+                    && !oauth_acknowledged(&base, &args[1], &args[2])
+                    && !flag(&args, "--no-oauth-warn")
+                {
+                    eprintln!("warning: {}", oauth_guidance(&recipe));
+                    let others: Vec<String> = running_profiles(&base, &args[1])
+                        .into_iter()
+                        .filter(|p| p != &args[2])
+                        .collect();
+                    if !others.is_empty() {
+                        eprintln!(
+                            "note: another {} profile is running: {}",
+                            recipe.name,
+                            others.join(", ")
+                        );
+                    }
+                    eprintln!(
+                        "hint: run separately ack-oauth {} {} once signed in",
+                        args[1], args[2]
+                    );
+                }
+                if flag(&args, "--ack-oauth") {
+                    let _ = ack_oauth(&base, &args[1], &args[2]);
+                }
                 #[cfg(target_os = "linux")]
                 let mut dbus_proxy: Option<DbusProxy> = None;
                 #[cfg(target_os = "linux")]
