@@ -81,12 +81,13 @@ pub fn job_new() -> Result<JobState, Failure> {
 
 pub fn job_assign(state: &JobState, pid: u32) -> Result<(), Failure> {
     unsafe {
-        let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid).map_err(
-            |e| Failure::EnvUnsupported {
-                missing: format!("OpenProcess({pid}) failed: {e}"),
-                fix: "check that the launched process is still running".into(),
-            },
-        )?;
+        let process =
+            OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid).map_err(|e| {
+                Failure::EnvUnsupported {
+                    missing: format!("OpenProcess({pid}) failed: {e}"),
+                    fix: "check that the launched process is still running".into(),
+                }
+            })?;
         let job = HANDLE(state.handle as *mut c_void);
         let r = AssignProcessToJobObject(job, process);
         let _ = CloseHandle(process);
@@ -154,7 +155,14 @@ fn reg_open(root: HKEY, path: &str) -> Option<HKEY> {
     let h = HSTRING::from(path);
     let mut key = HKEY::default();
     unsafe {
-        RegOpenKeyExW(root, PCWSTR(h.as_ptr()), 0, KEY_READ | KEY_WOW64_64KEY, &mut key).ok()?;
+        RegOpenKeyExW(
+            root,
+            PCWSTR(h.as_ptr()),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut key,
+        )
+        .ok()?;
     }
     Some(key)
 }
@@ -223,7 +231,9 @@ const APP_PATHS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths
 fn strip_icon_suffix(s: &str) -> String {
     let t = s.trim().trim_matches('"');
     match t.rfind(',') {
-        Some(i) if t[i + 1..].trim().chars().all(|c| c.is_ascii_digit()) => t[..i].trim_matches('"').to_string(),
+        Some(i) if t[i + 1..].trim().chars().all(|c| c.is_ascii_digit()) => {
+            t[..i].trim_matches('"').to_string()
+        }
         _ => t.to_string(),
     }
 }
