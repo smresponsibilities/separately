@@ -1687,7 +1687,7 @@ pub fn plan_json(
         .map(|(k, v)| format!("[\"{}\",\"{}\"]", json_escape(k), json_escape(v)))
         .collect();
     Ok(format!(
-        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
+        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
         json_escape(&recipe.id),
         args.join(","),
         json_escape(&binary),
@@ -1926,9 +1926,11 @@ fn same_file(_a: &Path, _b: &Path) -> bool {
 fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(), Failure> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(source, target).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "link".into(),
-            source: e.to_string(),
+        std::os::unix::fs::symlink(source, target).map_err(|e| {
+            Failure::PartialSetupRolledBack {
+                step: "link".into(),
+                source: e.to_string(),
+            }
         })?;
         *mode = Some("symlink".into());
         Ok(())
@@ -1947,9 +1949,11 @@ fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(
                         fix: "enable Developer Mode, or unlink --copy".into(),
                     });
                 }
-                std::fs::hard_link(source, target).map_err(|e| Failure::PartialSetupRolledBack {
-                    step: "link".into(),
-                    source: e.to_string(),
+                std::fs::hard_link(source, target).map_err(|e| {
+                    Failure::PartialSetupRolledBack {
+                        step: "link".into(),
+                        source: e.to_string(),
+                    }
                 })?;
                 *mode = Some("hardlink".into());
                 Ok(())
@@ -2004,7 +2008,11 @@ pub fn link_profile(
         opts.names.to_vec()
     };
     if names.is_empty() {
-        return Err(invalid("share", 0, "no shareable paths to link".to_string()));
+        return Err(invalid(
+            "share",
+            0,
+            "no shareable paths to link".to_string(),
+        ));
     }
     let source_root = match opts.source {
         Some(s) => s.to_path_buf(),
