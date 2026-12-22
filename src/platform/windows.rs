@@ -172,8 +172,8 @@ fn reg_string(key: HKEY, value: Option<&str>) -> Option<String> {
     let mut size = (buf.len() * 2) as u32;
     let name = value.map(HSTRING::from);
     let name_ptr = match &name {
-        Some(h) => Some(PCWSTR(h.as_ptr())),
-        None => None,
+        Some(h) => PCWSTR(h.as_ptr()),
+        None => PCWSTR::null(),
     };
     let ok = unsafe {
         RegQueryValueExW(
@@ -207,7 +207,7 @@ fn reg_subkeys(key: HKEY) -> Vec<String> {
                 windows::core::PWSTR(buf.as_mut_ptr()),
                 &mut len,
                 None,
-                None,
+                windows::core::PWSTR::null(),
                 None,
                 None,
             )
