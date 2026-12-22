@@ -867,7 +867,7 @@ impl StoreLock {
             match opened {
                 Ok(mut f) => {
                     use std::io::Write;
-                    let _ = write!(f, "{pid}\n");
+                    let _ = writeln!(f, "{pid}");
                     return Ok(StoreLock { path });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
