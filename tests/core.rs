@@ -489,14 +489,7 @@ fn badge_colours_and_ico_are_deterministic() {
 #[test]
 fn proxy_is_stored_and_injected_into_the_plan() {
     let base = tmp("proxy");
-    add_profile(
-        &base,
-        "cursor",
-        "work",
-        None,
-        Some("http://127.0.0.1:8080"),
-    )
-    .unwrap();
+    add_profile(&base, "cursor", "work", None, Some("http://127.0.0.1:8080")).unwrap();
     let store = load_store(&base).unwrap();
     let entry = store
         .get(&("cursor".to_string(), "work".to_string()))

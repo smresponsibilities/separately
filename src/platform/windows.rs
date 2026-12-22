@@ -395,7 +395,9 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
                 if let Some(hit) = probe(&direct) {
                     return (Some(hit), checked);
                 }
-                if let Some(app) = highest_squirrel_app(&PathBuf::from(&root).join(exe.trim_end_matches(".exe"))) {
+                if let Some(app) =
+                    highest_squirrel_app(&PathBuf::from(&root).join(exe.trim_end_matches(".exe")))
+                {
                     if let Some(hit) = probe(&app.join(exe)) {
                         return (Some(hit), checked);
                     }
@@ -439,8 +441,7 @@ pub fn write_launcher(
     let args = format!("run {} {}", recipe.id, profile);
     let aumid = format!("Separately.{}.{}", recipe.id, profile);
     let display = format!("{} ({})", recipe.name, profile);
-    write_lnk(&lnk, &target, &args, icon, &aumid, &display)
-        .map_err(std::io::Error::other)?;
+    write_lnk(&lnk, &target, &args, icon, &aumid, &display).map_err(std::io::Error::other)?;
     Ok(lnk)
 }
 
