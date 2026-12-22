@@ -647,6 +647,13 @@ fn store_json(entries: &BTreeMap<(String, String), Entry>) -> String {
     out
 }
 
+fn take_str(e: &mut BTreeMap<String, Json>, key: &str) -> Result<String, String> {
+    match e.remove(key) {
+        Some(Json::Str(s)) => Ok(s),
+        _ => Err(format!("profile entry needs a string \"{key}\"")),
+    }
+}
+
 fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String> {
     let Json::Obj(mut m) = v else {
         return Err("expected an object".into());
@@ -659,18 +666,14 @@ fn store_from_json(v: Json) -> Result<BTreeMap<(String, String), Entry>, String>
         let Json::Obj(mut e) = item else {
             return Err("each profile entry must be an object".into());
         };
-        let mut take = |k: &str| match e.remove(k) {
-            Some(Json::Str(s)) => Ok(s),
-            _ => Err(format!("profile entry needs a string \"{k}\"")),
-        };
-        let app = take("app")?;
-        let profile = take("profile")?;
+        let app = take_str(&mut e, "app")?;
+        let profile = take_str(&mut e, "profile")?;
         let badge = match e.remove("badge") {
             Some(Json::Str(s)) => Some(s),
             Some(Json::Null) | None => None,
             _ => return Err("badge must be a string or null".into()),
         };
-        let status = match take("status")?.as_str() {
+        let status = match take_str(&mut e, "status")?.as_str() {
             "untested" => Status::Untested,
             "tested" => Status::Tested,
             "unsupported" => Status::Unsupported,
