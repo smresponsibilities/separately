@@ -1492,6 +1492,7 @@ pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)

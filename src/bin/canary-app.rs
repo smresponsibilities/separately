@@ -5,7 +5,16 @@ use std::process::exit;
 use std::time::Duration;
 
 fn arg(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+    let prefix = format!("{name}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == name {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(rest) = a.strip_prefix(&prefix) {
+            return Some(rest.to_string());
+        }
+    }
+    None
 }
 
 fn main() {
