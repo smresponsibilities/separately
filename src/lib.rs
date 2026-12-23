@@ -593,7 +593,11 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         ));
     }
     if !at.contains_key("verification") {
-        return Err(invalid("verification", 0, "missing required verification block"));
+        return Err(invalid(
+            "verification",
+            0,
+            "missing required verification block",
+        ));
     }
     for field in ["tier", "verified_os", "last_verified"] {
         if !verification_at.contains_key(field) {
@@ -1783,13 +1787,16 @@ pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
         Some(Json::Obj(v)) => v,
         _ => return Err(invalid("schema-file", 0, "expected verification object")),
     };
-    let verification_required = verification
-        .get("required")
-        .map(list)
-        .unwrap_or_default();
+    let verification_required = verification.get("required").map(list).unwrap_or_default();
     let verification_props = match verification.get("properties") {
         Some(Json::Obj(p)) => p,
-        _ => return Err(invalid("schema-file", 0, "expected verification properties object")),
+        _ => {
+            return Err(invalid(
+                "schema-file",
+                0,
+                "expected verification properties object",
+            ))
+        }
     };
     let verification_tier = enum_of(verification_props, "tier");
     let verification_os = match verification_props.get("verified_os") {

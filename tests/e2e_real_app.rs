@@ -506,12 +506,7 @@ fn xdg_dbus_proxy_pids() -> Vec<u32> {
 }
 
 #[cfg(target_os = "linux")]
-fn prove_sandbox_hides_host_sentinel(
-    base: &Path,
-    xdg: &Path,
-    apps: &Path,
-    sentinel: &Path,
-) {
+fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, sentinel: &Path) {
     let profile = "sandbox-check";
     let added = base_command(base, xdg, apps)
         .args(["add", "vscode", profile])
@@ -564,10 +559,12 @@ fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
                 .args(["getwindowclassname", window])
                 .output()
                 .ok()?;
-            class
-                .status
-                .success()
-                .then(|| (id, String::from_utf8_lossy(&class.stdout).trim().to_string()))
+            class.status.success().then(|| {
+                (
+                    id,
+                    String::from_utf8_lossy(&class.stdout).trim().to_string(),
+                )
+            })
         })
         .collect()
 }
@@ -590,9 +587,7 @@ fn wait_for_linux_window_classes() {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    panic!(
-        "did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}"
-    );
+    panic!("did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}");
 }
 
 #[cfg(target_os = "linux")]
@@ -718,7 +713,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(target_os = "linux")]
     {
         let baseline = xdg_dbus_proxy_pids();
-        assert!(baseline.is_empty(), "pre-existing xdg-dbus-proxy processes: {baseline:?}");
+        assert!(
+            baseline.is_empty(),
+            "pre-existing xdg-dbus-proxy processes: {baseline:?}"
+        );
     }
 
     create_profiles(base.path(), &xdg, &apps);
@@ -732,7 +730,14 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .expect("create shared settings directory");
     fs::write(&shared_settings, settings(ALPHA)).expect("write source settings for link E2E");
     let linked = base_command(base.path(), &xdg, &apps)
-        .args(["link", "vscode", ALPHA, "--share", SHAREABLE_SETTINGS, "--replace"])
+        .args([
+            "link",
+            "vscode",
+            ALPHA,
+            "--share",
+            SHAREABLE_SETTINGS,
+            "--replace",
+        ])
         .output()
         .expect("link VS Code settings");
     checked(linked, "link User/settings.json");
@@ -742,7 +747,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .expect("diff linked VS Code settings");
     let linked_diff_text = String::from_utf8_lossy(&linked_diff.stdout).into_owned();
     checked(linked_diff, "diff linked VS Code settings as JSON");
-    assert!(linked_diff_text.contains(SHAREABLE_SETTINGS), "{linked_diff_text}");
+    assert!(
+        linked_diff_text.contains(SHAREABLE_SETTINGS),
+        "{linked_diff_text}"
+    );
     assert!(
         linked_diff_text.contains("\"class\":\"linked\""),
         "diff --json did not report the shared settings as linked: {linked_diff_text}"
@@ -788,7 +796,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     wait_for_app(&mut beta, base.path());
     assert!(alpha.is_alive(), "alpha VS Code profile exited");
     assert!(beta.is_alive(), "beta VS Code profile exited");
-    assert_ne!(read_lock_pid(base.path(), ALPHA), read_lock_pid(base.path(), BETA));
+    assert_ne!(
+        read_lock_pid(base.path(), ALPHA),
+        read_lock_pid(base.path(), BETA)
+    );
     assert_ne!(read_lock_pid(base.path(), ALPHA), std::process::id());
     assert_ne!(read_lock_pid(base.path(), BETA), std::process::id());
 
@@ -848,7 +859,14 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     wait_for_no_proxy_processes();
 
     let unlinked = base_command(base.path(), &xdg, &apps)
-        .args(["unlink", "vscode", ALPHA, "--share", SHAREABLE_SETTINGS, "--copy"])
+        .args([
+            "unlink",
+            "vscode",
+            ALPHA,
+            "--share",
+            SHAREABLE_SETTINGS,
+            "--copy",
+        ])
         .output()
         .expect("unlink shared VS Code settings");
     checked(unlinked, "unlink shared VS Code settings");

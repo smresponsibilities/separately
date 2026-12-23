@@ -177,7 +177,10 @@ fn verification_metadata_is_required_valid_and_consistent() {
     assert_eq!(parsed.verification.tier, VerificationTier::CiRealApp);
     for tier in ["ci_canary", "ci_real_app", "physical_verified"] {
         let text = ci.replace("tier: ci_real_app", &format!("tier: {tier}"));
-        assert_eq!(parse_recipe(&text).unwrap().verification.tier.as_str(), tier);
+        assert_eq!(
+            parse_recipe(&text).unwrap().verification.tier.as_str(),
+            tier
+        );
     }
     assert_eq!(
         parsed.verification.verified_os,
@@ -187,28 +190,60 @@ fn verification_metadata_is_required_valid_and_consistent() {
             "macos".to_string()
         ]
     );
-    assert_eq!(parsed.verification.last_verified.as_deref(), Some("2026-12"));
+    assert_eq!(
+        parsed.verification.last_verified.as_deref(),
+        Some("2026-12")
+    );
 
     let block = "verification:\n  tier: untested\n  verified_os: []\n  last_verified: null\n";
     let missing = parse_recipe(&valid_text().replace(block, "")).unwrap_err();
     assert!(matches!(missing, Failure::InvalidInput { ref field, .. } if field == "verification"));
-    let bad_tier = parse_recipe(&valid_text().replace("tier: untested", "tier: manual")).unwrap_err();
-    assert!(matches!(bad_tier, Failure::InvalidInput { ref field, .. } if field == "verification.tier"));
-    let bad_os = parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [freebsd]")).unwrap_err();
-    assert!(matches!(bad_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os"));
-    let duplicate_os = parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux, linux]")).unwrap_err();
-    assert!(matches!(duplicate_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os"));
-    let bad_month = parse_recipe(&valid_text().replace("last_verified: null", "last_verified: 2026-13")).unwrap_err();
-    assert!(matches!(bad_month, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified"));
-    let quoted_null = parse_recipe(&valid_text().replace("last_verified: null", "last_verified: \"null\"")).unwrap_err();
-    assert!(matches!(quoted_null, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified"));
-    let untested_with_evidence = parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux]")).unwrap_err();
-    assert!(matches!(untested_with_evidence, Failure::InvalidInput { ref field, .. } if field == "verification"));
-    let verified_without_evidence = parse_recipe(&valid_text().replace("tier: untested", "tier: ci_canary")).unwrap_err();
-    assert!(matches!(verified_without_evidence, Failure::InvalidInput { ref field, .. } if field == "verification"));
+    let bad_tier =
+        parse_recipe(&valid_text().replace("tier: untested", "tier: manual")).unwrap_err();
+    assert!(
+        matches!(bad_tier, Failure::InvalidInput { ref field, .. } if field == "verification.tier")
+    );
+    let bad_os = parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [freebsd]"))
+        .unwrap_err();
+    assert!(
+        matches!(bad_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os")
+    );
+    let duplicate_os =
+        parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux, linux]"))
+            .unwrap_err();
+    assert!(
+        matches!(duplicate_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os")
+    );
+    let bad_month =
+        parse_recipe(&valid_text().replace("last_verified: null", "last_verified: 2026-13"))
+            .unwrap_err();
+    assert!(
+        matches!(bad_month, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified")
+    );
+    let quoted_null =
+        parse_recipe(&valid_text().replace("last_verified: null", "last_verified: \"null\""))
+            .unwrap_err();
+    assert!(
+        matches!(quoted_null, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified")
+    );
+    let untested_with_evidence =
+        parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux]")).unwrap_err();
+    assert!(
+        matches!(untested_with_evidence, Failure::InvalidInput { ref field, .. } if field == "verification")
+    );
+    let verified_without_evidence =
+        parse_recipe(&valid_text().replace("tier: untested", "tier: ci_canary")).unwrap_err();
+    assert!(
+        matches!(verified_without_evidence, Failure::InvalidInput { ref field, .. } if field == "verification")
+    );
 
     for recipe in builtin_recipes() {
-        assert_eq!(recipe.verification.tier, VerificationTier::Untested, "{}", recipe.id);
+        assert_eq!(
+            recipe.verification.tier,
+            VerificationTier::Untested,
+            "{}",
+            recipe.id
+        );
         assert!(recipe.verification.verified_os.is_empty(), "{}", recipe.id);
         assert!(recipe.verification.last_verified.is_none(), "{}", recipe.id);
     }
@@ -489,7 +524,14 @@ fn bundled_recipes_conform_to_the_exported_schema() {
     let facts = schema_facts(include_str!("../schemas/recipe-v1.schema.json")).unwrap();
     assert_eq!(
         facts.required,
-        vec!["schema", "id", "name", "status", "oauth_mode", "verification"]
+        vec![
+            "schema",
+            "id",
+            "name",
+            "status",
+            "oauth_mode",
+            "verification"
+        ]
     );
     assert_eq!(
         facts.properties,
