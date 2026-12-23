@@ -14,6 +14,7 @@ fn call(h: &PathBuf, args: &[&str]) -> Output {
         .args(args)
         .env("SEPARATELY_HOME", h)
         .env("XDG_DATA_HOME", h)
+        .env("SEPARATELY_APPS_DIR", h)
         .output()
         .unwrap()
 }

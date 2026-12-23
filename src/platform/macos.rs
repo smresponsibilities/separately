@@ -40,11 +40,7 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
             None
         }
     };
-    let exes: Vec<String> = recipe
-        .executables
-        .get("macos")
-        .cloned()
-        .unwrap_or_default();
+    let exes: Vec<String> = recipe.executables.get("macos").cloned().unwrap_or_default();
     for pattern in recipe.detect.get("macos").into_iter().flatten() {
         let base = PathBuf::from(pattern);
         if base.extension().map(|e| e == "app").unwrap_or(false) {

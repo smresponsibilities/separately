@@ -64,11 +64,7 @@ fn stamp_windows_exits_cleanly_with_the_profile() {
     let h = tmp("stamp");
     let added = call(&h, &["add", "cursor", "stamp"]);
     assert_eq!(code(&added), 0, "{}", stderr(&added));
-    let data = h
-        .join("profiles")
-        .join("cursor")
-        .join("stamp")
-        .join("data");
+    let data = h.join("profiles").join("cursor").join("stamp").join("data");
     let token = data.join("token.txt");
     let mut run = Command::new(env!("CARGO_BIN_EXE_separately"))
         .args([

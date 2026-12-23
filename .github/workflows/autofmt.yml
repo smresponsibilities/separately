@@ -1,0 +1,22 @@
+name: autofmt
+on:
+  push:
+    branches: [sep-040-014-macos-windows-stamp]
+permissions:
+  contents: write
+jobs:
+  autofmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format and push
+        run: |
+          cargo fmt --all
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "style: cargo fmt"
+          git push origin HEAD:sep-040-014-macos-windows-stamp

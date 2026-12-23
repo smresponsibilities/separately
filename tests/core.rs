@@ -164,23 +164,23 @@ fn invalid_recipe_names_field_and_line() {
 #[test]
 fn add_remove_and_unsupported_refusal() {
     let base = tmp("add");
-    let dir = add_profile(&base, "cursor", "work", Some("#2563eb"), None).unwrap();
+    let dir = add_profile(&base, "cursor", "add", Some("#2563eb"), None).unwrap();
     assert!(dir.join("icon.svg").exists());
     let store = load_store(&base).unwrap();
-    assert!(store.contains_key(&("cursor".to_string(), "work".to_string())));
+    assert!(store.contains_key(&("cursor".to_string(), "add".to_string())));
 
-    let again = add_profile(&base, "cursor", "work", None, None).unwrap_err();
+    let again = add_profile(&base, "cursor", "add", None, None).unwrap_err();
     assert_eq!(again.code(), 12);
     assert!(matches!(again, Failure::InvalidInput { ref field, .. } if field == "profile"));
 
-    let teams = add_profile(&base, "microsoft-teams", "work", None, None).unwrap_err();
+    let teams = add_profile(&base, "microsoft-teams", "add", None, None).unwrap_err();
     assert_eq!(teams.code(), 20);
 
-    remove_profile(&base, "cursor", "work", true).unwrap();
+    remove_profile(&base, "cursor", "add", true).unwrap();
     assert!(!dir.exists());
     assert!(load_store(&base).unwrap().is_empty());
 
-    let missing = remove_profile(&base, "cursor", "work", true).unwrap_err();
+    let missing = remove_profile(&base, "cursor", "add", true).unwrap_err();
     assert_eq!(missing.code(), 12);
 }
 
@@ -236,8 +236,8 @@ fn rollback_on_failed_add() {
     let app_dir = base.join("profiles").join("cursor");
     std::fs::create_dir_all(&app_dir).unwrap();
     // A stray file where the profile directory must go makes the commit fail.
-    std::fs::write(app_dir.join("work"), "in the way").unwrap();
-    let f = add_profile(&base, "cursor", "work", None, None).unwrap_err();
+    std::fs::write(app_dir.join("rollback"), "in the way").unwrap();
+    let f = add_profile(&base, "cursor", "rollback", None, None).unwrap_err();
     assert_eq!(f.code(), 31);
     assert!(matches!(f, Failure::PartialSetupRolledBack { ref step, .. } if step == "commit"));
     assert!(load_store(&base).unwrap().is_empty());
@@ -290,27 +290,27 @@ fn corrupt_store_is_backed_up() {
     assert!(kept.contains(&"{ this is not json".to_string()), "{kept:?}");
     assert!(kept.contains(&"{ broken again".to_string()), "{kept:?}");
     // The next run starts from a fresh store and succeeds.
-    add_profile(&base, "cursor", "work", None, None).unwrap();
+    add_profile(&base, "cursor", "corrupt", None, None).unwrap();
     assert!(load_store(&base).unwrap().len() == 1);
 }
 
 #[test]
 fn purge_refuses_symlink_outside_root() {
     let base = tmp("escape");
-    add_profile(&base, "cursor", "work", None, None).unwrap();
+    add_profile(&base, "cursor", "escape", None, None).unwrap();
     let outside = tmp("escape-outside");
-    let dir = base.join("profiles").join("cursor").join("work");
+    let dir = base.join("profiles").join("cursor").join("escape");
     std::fs::remove_dir_all(&dir).unwrap();
     link_dir(&outside, &dir);
-    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
+    let f = remove_profile(&base, "cursor", "escape", true).unwrap_err();
     assert_eq!(f.code(), 21);
     assert!(matches!(f, Failure::IsolationBreachRisk { .. }));
     assert!(outside.exists());
     assert!(load_store(&base)
         .unwrap()
-        .contains_key(&("cursor".to_string(), "work".to_string())));
+        .contains_key(&("cursor".to_string(), "escape".to_string())));
     // Without purge the entry is dropped and the external target is untouched.
-    remove_profile(&base, "cursor", "work", false).unwrap();
+    remove_profile(&base, "cursor", "escape", false).unwrap();
     assert!(load_store(&base).unwrap().is_empty());
     assert!(outside.exists());
     assert!(dir.symlink_metadata().is_ok());
@@ -319,37 +319,37 @@ fn purge_refuses_symlink_outside_root() {
 #[test]
 fn purge_refuses_dir_under_symlinked_app() {
     let base = tmp("escape-nested");
-    add_profile(&base, "cursor", "work", None, None).unwrap();
+    add_profile(&base, "cursor", "escaped", None, None).unwrap();
     let outside = tmp("escape-nested-outside");
     let app_dir = base.join("profiles").join("cursor");
     std::fs::rename(&app_dir, outside.join("cursor")).unwrap();
     link_dir(&outside.join("cursor"), &app_dir);
-    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
+    let f = remove_profile(&base, "cursor", "escaped", true).unwrap_err();
     assert_eq!(f.code(), 21);
     assert!(matches!(f, Failure::IsolationBreachRisk { .. }));
-    assert!(outside.join("cursor").join("work").exists());
+    assert!(outside.join("cursor").join("escaped").exists());
 }
 
 #[test]
 fn purge_refuses_locked_profile() {
     let base = tmp("lock");
-    add_profile(&base, "cursor", "work", None, None).unwrap();
-    lock_profile(&base, "cursor", "work", std::process::id()).unwrap();
+    add_profile(&base, "cursor", "locked", None, None).unwrap();
+    lock_profile(&base, "cursor", "locked", std::process::id()).unwrap();
     assert_eq!(
-        locked_pids(&base, "cursor", "work"),
+        locked_pids(&base, "cursor", "locked"),
         vec![std::process::id()]
     );
-    let f = remove_profile(&base, "cursor", "work", true).unwrap_err();
+    let f = remove_profile(&base, "cursor", "locked", true).unwrap_err();
     assert_eq!(f.code(), 30);
     assert!(matches!(f, Failure::ProfileLocked { .. }));
-    let dir = base.join("profiles").join("cursor").join("work");
+    let dir = base.join("profiles").join("cursor").join("locked");
     assert!(dir.exists());
     assert!(load_store(&base)
         .unwrap()
-        .contains_key(&("cursor".to_string(), "work".to_string())));
-    unlock_profile(&base, "cursor", "work").unwrap();
-    assert!(locked_pids(&base, "cursor", "work").is_empty());
-    remove_profile(&base, "cursor", "work", true).unwrap();
+        .contains_key(&("cursor".to_string(), "locked".to_string())));
+    unlock_profile(&base, "cursor", "locked").unwrap();
+    assert!(locked_pids(&base, "cursor", "locked").is_empty());
+    remove_profile(&base, "cursor", "locked", true).unwrap();
     assert!(!dir.exists());
 }
 
@@ -357,12 +357,12 @@ fn purge_refuses_locked_profile() {
 #[test]
 fn link_share_symlink_and_guard() {
     let base = tmp("link");
-    add_profile(&base, "cursor", "work", None, None).unwrap();
-    let made = link_share(&base, "cursor", "work", &["extensions".to_string()]).unwrap();
+    add_profile(&base, "cursor", "linked", None, None).unwrap();
+    let made = link_share(&base, "cursor", "linked", &["extensions".to_string()]).unwrap();
     assert!(made[0].symlink_metadata().unwrap().file_type().is_symlink());
-    let cookies = link_share(&base, "cursor", "work", &["cookies".to_string()]).unwrap_err();
+    let cookies = link_share(&base, "cursor", "linked", &["cookies".to_string()]).unwrap_err();
     assert_eq!(cookies.code(), 21);
-    let traversal = link_share(&base, "cursor", "work", &["..".to_string()]).unwrap_err();
+    let traversal = link_share(&base, "cursor", "linked", &["..".to_string()]).unwrap_err();
     assert_eq!(traversal.code(), 12);
 }
 
@@ -521,14 +521,14 @@ fn badge_colours_and_ico_are_deterministic() {
 #[test]
 fn proxy_is_stored_and_injected_into_the_plan() {
     let base = tmp("proxy");
-    add_profile(&base, "cursor", "work", None, Some("http://127.0.0.1:8080")).unwrap();
+    add_profile(&base, "cursor", "proxied", None, Some("http://127.0.0.1:8080")).unwrap();
     let store = load_store(&base).unwrap();
     let entry = store
-        .get(&("cursor".to_string(), "work".to_string()))
+        .get(&("cursor".to_string(), "proxied".to_string()))
         .unwrap();
     assert_eq!(entry.proxy.as_deref(), Some("http://127.0.0.1:8080"));
     let r = find_recipe("cursor").unwrap();
-    let spec = plan_spec(&r, &base, "work", false, None).unwrap();
+    let spec = plan_spec(&r, &base, "proxied", false, None).unwrap();
     assert!(spec
         .env
         .iter()
@@ -537,7 +537,7 @@ fn proxy_is_stored_and_injected_into_the_plan() {
         .env
         .iter()
         .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8080"));
-    let json = plan_json(&r, &base, "work", false, None).unwrap();
+    let json = plan_json(&r, &base, "proxied", false, None).unwrap();
     assert!(
         json.contains("[\"HTTP_PROXY\",\"http://127.0.0.1:8080\"]"),
         "{json}"

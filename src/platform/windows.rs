@@ -23,8 +23,8 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
-    KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
+    KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -717,7 +717,6 @@ pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Fa
                 .flat_map(|c| c.to_le_bytes())
                 .chain([0u8, 0u8])
                 .collect();
-            let pv = PROPVARIANT::from(value);
             RegSetValueExW(key, PCWSTR(v.as_ptr()), 0, REG_SZ, Some(bytes.as_slice()))
                 .ok()
                 .map_err(|e| format!("SetValue({value}): {e}"))

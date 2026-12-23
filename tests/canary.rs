@@ -63,10 +63,12 @@ fn same_data_dir_hits_lock_collision() {
 #[test]
 fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let h = home("two");
+    let apps = h.join("apps");
     for profile in ["p1", "p2"] {
         let out = separately()
             .args(["add", "cursor", profile])
             .env("SEPARATELY_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &apps)
             .output()
             .unwrap();
         assert_eq!(
@@ -80,6 +82,7 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let mut p1 = separately()
         .args(["run", "cursor", "p1", "--binary-path", canary_bin])
         .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &apps)
         .env("CANARY_TOKEN", "one")
         .env("CANARY_HOLD_MS", "8000")
         .stdout(Stdio::null())
@@ -88,6 +91,7 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let mut p2 = separately()
         .args(["run", "cursor", "p2", "--binary-path", canary_bin])
         .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &apps)
         .env("CANARY_TOKEN", "two")
         .env("CANARY_HOLD_MS", "8000")
         .stdout(Stdio::null())
@@ -106,6 +110,7 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let purge = separately()
         .args(["remove", "cursor", "p1", "--purge"])
         .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &apps)
         .output()
         .unwrap();
     assert_eq!(
@@ -118,6 +123,7 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let purge = separately()
         .args(["remove", "cursor", "p1", "--purge"])
         .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &apps)
         .output()
         .unwrap();
     assert_eq!(
