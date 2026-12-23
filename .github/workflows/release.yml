@@ -129,37 +129,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/separately.exe", "LICENSE", "README.md" -DestinationPath "dist/$asset" -Force
           Get-Item "dist/$asset" | Select-Object Name, Length
-      - name: Package (Linux tar.gz + deb)
+      - name: Package and smoke-test Linux tar.gz and deb
         if: matrix.kind == 'linux'
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          version="${{ needs.meta.outputs.version }}"
-          asset="separately-v${version}-x86_64-unknown-linux-gnu.tar.gz"
-          rm -rf stage && mkdir -p stage
-          cp target/x86_64-unknown-linux-gnu/release/separately LICENSE README.md stage/
-          tar -czf "dist/${asset}" -C stage separately LICENSE README.md
-          deb="separately-v${version}-x86_64-unknown-linux-gnu.deb"
-          root=".deb-root"
-          rm -rf "$root"
-          mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/doc/separately"
-          cp target/x86_64-unknown-linux-gnu/release/separately "$root/usr/bin/separately"
-          cp LICENSE "$root/usr/share/doc/separately/copyright"
-          cp README.md "$root/usr/share/doc/separately/README.md"
-          cat > "$root/DEBIAN/control" <<EOF
-          Package: separately
-          Version: ${version}
-          Section: utils
-          Priority: optional
-          Architecture: amd64
-          Maintainer: Shivam Mahajan <116661430+smresponsibilities@users.noreply.github.com>
-          Homepage: https://shivammahajan.com/separately/
-          Description: Run the same desktop app twice with separate logins and taskbar icons.
-           Recipe-driven profile launcher for Windows, Linux and macOS.
-          EOF
-          dpkg-deb --build --root-owner-group "$root" "dist/${deb}"
-          rm -rf "$root"
-          ls -l dist/*.tar.gz dist/*.deb
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          bin=target/x86_64-unknown-linux-gnu/release/separately
+          bash packaging/package-linux-x64.sh "$RELEASE_VERSION" "$bin" dist
+          bash packaging/verify-linux-x64.sh "$RELEASE_VERSION" "$bin" dist
       - name: Package (macOS tar.gz)
         if: matrix.kind == 'macos'
         shell: bash

@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --bin separately
+          cargo build --locked --release --bin separately
           bin="target/release/separately"
           if [ "${{ runner.os }}" = "Windows" ]; then bin="${bin}.exe"; fi
           size=$(wc -c < "$bin" | tr -d ' ')
@@ -66,3 +66,26 @@ jobs:
             echo "release binary is ${size} bytes (limit 10485760 bytes)" >&2
             exit 1
           fi
+
+      - name: Verify reproducible Linux package artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          version="$(target/release/separately --version)"
+          version="${version#separately }"
+          first="$(mktemp -d)"
+          second="$(mktemp -d)"
+          trap 'rm -rf -- "$first" "$second"' EXIT
+          bash packaging/package-linux-x64.sh "$version" target/release/separately "$first"
+          # Cross a timestamp boundary and vary the outer umask so we catch
+          # packaging regressions unrelated to the source or binary.
+          sleep 1
+          (umask 077; bash packaging/package-linux-x64.sh "$version" target/release/separately "$second")
+          for suffix in tar.gz deb; do
+            asset="separately-v${version}-x86_64-unknown-linux-gnu.$suffix"
+            cmp "$first/$asset" "$second/$asset"
+            sha256sum "$first/$asset"
+          done
+          bash packaging/verify-linux-x64.sh "$version" target/release/separately "$first"
