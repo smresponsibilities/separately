@@ -443,6 +443,17 @@ fn spawn_vscode(
     }
 }
 
+/// Switches a headless Electron needs under Xvfb: no sandbox (CI has no SUID
+/// helper), no GPU process to crash, no X shared memory, and no extension host
+/// or trust prompt to stall the first window.
+#[cfg(target_os = "linux")]
+const HEADLESS_ELECTRON_FLAGS: &str = concat!(
+    "--no-sandbox --disable-gpu --disable-gpu-sandbox ",
+    "--no-xshm --disable-extensions --disable-workspace-trust",
+);
+
+/// A stand-in for the installed `code` shim that adds those switches and then
+/// forwards everything the launcher passes.
 #[cfg(target_os = "linux")]
 struct LinuxNoSandboxWrapper(PathBuf);
 
@@ -457,7 +468,7 @@ impl LinuxNoSandboxWrapper {
         let quoted_binary = format!("'{}'", binary.to_string_lossy().replace('\'', "'\\''"));
         fs::write(
             &wrapper,
-            format!("#!/bin/sh\nexec {quoted_binary} --no-sandbox \"$@\"\n"),
+            format!("#!/bin/sh\nexec {quoted_binary} {HEADLESS_ELECTRON_FLAGS} \"$@\"\n"),
         )
         .expect("write Linux E2E wrapper");
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
@@ -574,11 +585,41 @@ fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// Everything the next person needs when no window shows up: the real class
+/// names on the display, the profile processes still running, and both launch
+/// logs.
 #[cfg(target_os = "linux")]
-fn wait_for_linux_window_classes() {
+fn describe_linux_display(logs: &[(&str, &Path)]) -> String {
+    let tree = Command::new("xwininfo")
+        .args(["-root", "-tree"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_else(|error| format!("<xwininfo failed: {error}>"));
+    let processes = Command::new("ps")
+        .args(["-eo", "pid,ppid,stat,comm,args"])
+        .output()
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| {
+                    line.contains("separately-vscode") || line.contains("VSCode-linux")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_else(|error| format!("<ps failed: {error}>"));
+    let mut report = format!("X11 tree:\n{tree}\nprofile processes:\n{processes}\n");
+    for (label, path) in logs {
+        report.push_str(&format!("{label} log:\n{}\n", log_text(path)));
+    }
+    report
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_linux_window_classes(logs: &[(&str, &Path)]) {
     let expected_alpha = format!("separately-vscode-{ALPHA}");
     let expected_beta = format!("separately-vscode-{BETA}");
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
         let alpha = windows_for_class(&expected_alpha);
         let beta = windows_for_class(&expected_beta);
@@ -592,7 +633,10 @@ fn wait_for_linux_window_classes() {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    panic!("did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}");
+    panic!(
+        "did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}\n{}",
+        describe_linux_display(logs)
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -631,37 +675,48 @@ unsafe extern "system" fn collect_visible_windows(
 }
 
 #[cfg(windows)]
-struct ComApartment;
+struct ComApartment {
+    initialized: bool,
+}
 
 #[cfg(windows)]
 impl ComApartment {
     fn new() -> Self {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED).expect("initialize COM apartment");
-        }
-        Self
+        // A fresh test thread starts uninitialised. S_FALSE means it is already
+        // initialised for us; RPC_E_CHANGED_MODE means it is initialised as an
+        // MTA, which the property-store calls below also work from.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let code = hr.0 as u32;
+        let initialized = hr.is_ok();
+        assert!(
+            initialized || matches!(code, 0x0000_0001 | 0x8001_0106),
+            "initialize COM apartment failed: {hr:?}"
+        );
+        Self { initialized }
     }
 }
 
 #[cfg(windows)]
 impl Drop for ComApartment {
     fn drop(&mut self) {
-        unsafe {
-            windows::Win32::System::Com::CoUninitialize();
+        if self.initialized {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
         }
     }
 }
 
 #[cfg(windows)]
-fn visible_windows_with_aumid(expected: &str) -> Vec<isize> {
-    use windows::Win32::Foundation::LPARAM;
+fn visible_aumid_windows() -> Vec<(isize, String)> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::Shell::PropertiesSystem::{
         IPropertyStore, SHGetPropertyStoreForWindow,
     };
     use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
 
-    let mut windows = vec![];
+    let mut windows: Vec<HWND> = vec![];
     unsafe {
         EnumWindows(
             Some(collect_visible_windows),
@@ -674,7 +729,7 @@ fn visible_windows_with_aumid(expected: &str) -> Vec<isize> {
         .filter_map(|window| {
             let store = unsafe { SHGetPropertyStoreForWindow::<_, IPropertyStore>(window).ok()? };
             let value = unsafe { store.GetValue(&PKEY_APPUSERMODEL_ID).ok()? };
-            (value.to_string() == expected).then_some(window.0 as isize)
+            Some((window.0 as isize, value.to_string()))
         })
         .collect()
 }
@@ -682,14 +737,21 @@ fn visible_windows_with_aumid(expected: &str) -> Vec<isize> {
 #[cfg(windows)]
 fn wait_for_aumid_window(expected: &str) -> isize {
     let _com = ComApartment::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut seen: Vec<String> = vec![];
     while Instant::now() < deadline {
-        if let Some(window) = visible_windows_with_aumid(expected).first() {
-            return *window;
+        let windows = visible_aumid_windows();
+        for (window, aumid) in &windows {
+            if aumid == expected {
+                return *window;
+            }
         }
+        seen = windows.into_iter().map(|(_, aumid)| aumid).collect();
         thread::sleep(Duration::from_millis(100));
     }
-    panic!("no live top-level window reports PKEY_AppUserModel_ID={expected}");
+    panic!(
+        "no live top-level window reports PKEY_AppUserModel_ID={expected}; visible AUMIDs: {seen:?}"
+    );
 }
 
 #[test]
@@ -818,7 +880,12 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         assert_ne!(window, 0, "EnumWindows returned an invalid HWND");
     }
     #[cfg(target_os = "linux")]
-    wait_for_linux_window_classes();
+    let profile_logs: [(&str, &Path); 2] = [
+        ("alpha", alpha_log.as_path()),
+        ("beta", beta_log.as_path()),
+    ];
+    #[cfg(target_os = "linux")]
+    wait_for_linux_window_classes(&profile_logs);
 
     alpha.stop();
     beta.stop();
