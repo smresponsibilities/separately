@@ -4,9 +4,10 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const PROFILE_ONE: &str = "e2e-one";
-const PROFILE_TWO: &str = "e2e-two";
+const ALPHA: &str = "alpha";
+const BETA: &str = "beta";
 const SHAREABLE_SETTINGS: &str = "User/settings.json";
+const SESSION_MARKER: &str = "User/globalStorage/separately-e2e-state.txt";
 
 struct TempTree(PathBuf);
 
@@ -16,7 +17,11 @@ impl TempTree {
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        #[cfg(target_os = "linux")]
+        let root = PathBuf::from("/var/tmp");
+        #[cfg(not(target_os = "linux"))]
+        let root = std::env::temp_dir();
+        let path = root.join(format!(
             "separately-vscode-e2e-{}-{nonce}",
             std::process::id()
         ));
@@ -98,12 +103,30 @@ fn stop_process_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn base_command(base: &Path, xdg: &Path, apps: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_separately"));
+fn configure_environment(command: &mut Command, base: &Path, xdg: &Path, apps: &Path) {
+    let home = base.join("isolated-home");
+    for dir in [
+        home.clone(),
+        base.join("appdata"),
+        base.join("localappdata"),
+    ] {
+        fs::create_dir_all(dir).expect("create isolated app environment");
+    }
     command
         .env("SEPARATELY_HOME", base)
         .env("XDG_DATA_HOME", xdg)
-        .env("SEPARATELY_APPS_DIR", apps);
+        .env("XDG_CONFIG_HOME", base.join("xdg-config"))
+        .env("XDG_CACHE_HOME", base.join("xdg-cache"))
+        .env("SEPARATELY_APPS_DIR", apps)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("APPDATA", base.join("appdata"))
+        .env("LOCALAPPDATA", base.join("localappdata"));
+}
+
+fn base_command(base: &Path, xdg: &Path, apps: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_separately"));
+    configure_environment(&mut command, base, xdg, apps);
     command
 }
 
@@ -117,6 +140,16 @@ fn checked(output: Output, action: &str) {
     );
 }
 
+fn expect_exit(output: Output, code: i32, action: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{action} should exit {code}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn profile_data(base: &Path, profile: &str) -> PathBuf {
     base.join("profiles/vscode").join(profile).join("data")
 }
@@ -125,10 +158,27 @@ fn settings_file(base: &Path, profile: &str) -> PathBuf {
     profile_data(base, profile).join(SHAREABLE_SETTINGS)
 }
 
+fn session_marker_file(base: &Path, profile: &str) -> PathBuf {
+    profile_data(base, profile).join(SESSION_MARKER)
+}
+
+fn settings(profile: &str) -> String {
+    format!("{{\"window.title\":\"separately-e2e-{profile}\"}}\n")
+}
+
+fn seed_profile_state(base: &Path, profile: &str) {
+    let settings_path = settings_file(base, profile);
+    fs::create_dir_all(settings_path.parent().unwrap()).expect("create VS Code User dir");
+    fs::write(&settings_path, settings(profile)).expect("seed independent VS Code settings");
+    let marker = session_marker_file(base, profile);
+    fs::create_dir_all(marker.parent().unwrap()).expect("create profile session directory");
+    fs::write(&marker, format!("profile={profile}\n")).expect("seed profile session marker");
+}
+
 fn create_profiles(base: &Path, xdg: &Path, apps: &Path) {
-    for profile in [PROFILE_ONE, PROFILE_TWO] {
+    for (profile, badge) in [(ALPHA, "blue"), (BETA, "green")] {
         let output = base_command(base, xdg, apps)
-            .args(["add", "vscode", profile])
+            .args(["add", "vscode", profile, "--badge", badge])
             .output()
             .expect("run separately add");
         checked(output, &format!("add {profile}"));
@@ -156,7 +206,9 @@ fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
             .join("Contents/Info.plist");
         let content = fs::read_to_string(&launcher).expect("read profile app bundle metadata");
         assert!(
-            content.contains(&format!("com.smresponsibilities.separately.vscode.{profile}")),
+            content.contains(&format!(
+                "com.smresponsibilities.separately.vscode.{profile}"
+            )),
             "missing per-profile macOS bundle identity in {}: {content}",
             launcher.display()
         );
@@ -190,8 +242,7 @@ fn assert_native_launcher_removed(base: &Path, xdg: &Path, apps: &Path, profile:
     let _ = (base, xdg, apps);
     #[cfg(target_os = "linux")]
     assert!(
-        !xdg
-            .join("applications")
+        !xdg.join("applications")
             .join(format!("separately-vscode-{profile}.desktop"))
             .exists(),
         "Linux launcher survived purge for {profile}"
@@ -223,14 +274,70 @@ fn assert_native_launcher_removed(base: &Path, xdg: &Path, apps: &Path, profile:
     }
 }
 
-fn settings(profile: &str) -> String {
-    format!("{{\"window.title\":\"separately-e2e-{profile}\"}}\n")
+fn assert_profile_state(base: &Path, profile: &str, other: &str) {
+    let contents = fs::read_to_string(settings_file(base, profile)).expect("read profile settings");
+    assert!(
+        contents.contains(&format!("separately-e2e-{profile}")),
+        "{profile} lost its settings: {contents}"
+    );
+    assert!(
+        !contents.contains(&format!("separately-e2e-{other}")),
+        "{profile} contains {other}'s settings: {contents}"
+    );
+    assert_eq!(
+        fs::read_to_string(session_marker_file(base, profile)).unwrap(),
+        format!("profile={profile}\n"),
+        "{profile} lost or mixed its persistent session marker"
+    );
 }
 
-fn nonempty_directory(path: &Path) -> bool {
-    fs::read_dir(path)
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false)
+fn assert_profiles_isolated(base: &Path) {
+    let alpha_data = profile_data(base, ALPHA);
+    let beta_data = profile_data(base, BETA);
+    assert_ne!(
+        fs::canonicalize(&alpha_data).unwrap(),
+        fs::canonicalize(&beta_data).unwrap(),
+        "profile data directories resolve to the same location"
+    );
+    for profile in [ALPHA, BETA] {
+        let state_db = profile_data(base, profile).join("User/globalStorage/state.vscdb");
+        assert!(
+            state_db.is_file(),
+            "missing VS Code state database: {}",
+            state_db.display()
+        );
+    }
+    assert_profile_state(base, ALPHA, BETA);
+    assert_profile_state(base, BETA, ALPHA);
+}
+
+fn assert_no_host_vscode_config(base: &Path) {
+    let home = base.join("isolated-home");
+    let candidates = [
+        home.join(".config/Code"),
+        home.join(".config/Code - Insiders"),
+        home.join(".vscode"),
+        home.join("Library/Application Support/Code"),
+        home.join("Library/Caches/com.microsoft.VSCode"),
+        base.join("xdg-config/Code"),
+        base.join("appdata/Code"),
+        base.join("localappdata/Code"),
+    ];
+    for path in candidates {
+        assert!(
+            !path.exists(),
+            "VS Code wrote outside the managed profile data: {}",
+            path.display()
+        );
+    }
+}
+
+fn read_lock_pid(base: &Path, profile: &str) -> u32 {
+    fs::read_to_string(base.join("profiles/vscode").join(profile).join("lock"))
+        .expect("read profile lock")
+        .trim()
+        .parse()
+        .expect("parse separately launcher PID")
 }
 
 fn log_text(path: &Path) -> String {
@@ -239,7 +346,7 @@ fn log_text(path: &Path) -> String {
 
 fn wait_for_app(app: &mut RunningApp, base: &Path) {
     let profile_root = base.join("profiles/vscode").join(&app.profile);
-    let state = profile_data(base, &app.profile).join("User/globalStorage");
+    let state_db = profile_data(base, &app.profile).join("User/globalStorage/state.vscdb");
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
         if let Some(status) = app.child.try_wait().expect("check app process") {
@@ -249,7 +356,7 @@ fn wait_for_app(app: &mut RunningApp, base: &Path) {
                 log_text(&app.log)
             );
         }
-        if profile_root.join("lock").is_file() && nonempty_directory(&state) {
+        if profile_root.join("lock").is_file() && state_db.is_file() {
             return;
         }
         thread::sleep(Duration::from_millis(100));
@@ -277,17 +384,49 @@ fn spawn_vscode(
     binary: &Path,
     profile: &str,
     log: &Path,
+    sandbox: bool,
+    stamp_windows: bool,
+    via_generated_wrapper: bool,
 ) -> RunningApp {
     let file = File::create(log).expect("create VS Code launch log");
-    let mut command = base_command(base, xdg, apps);
-    command
-        .args(["run", "vscode", profile, "--binary-path"])
-        .arg(binary)
-        .arg("--no-oauth-warn");
+    let mut command;
+    #[cfg(target_os = "macos")]
+    {
+        if via_generated_wrapper {
+            let launcher = apps
+                .join(format!("VS Code ({profile}).app"))
+                .join("Contents/MacOS/launcher");
+            command = Command::new(launcher);
+            configure_environment(&mut command, base, xdg, apps);
+        } else {
+            command = base_command(base, xdg, apps);
+            command
+                .args(["run", "vscode", profile, "--binary-path"])
+                .arg(binary)
+                .arg("--no-oauth-warn");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = via_generated_wrapper;
+        command = base_command(base, xdg, apps);
+        command
+            .args(["run", "vscode", profile, "--binary-path"])
+            .arg(binary)
+            .arg("--no-oauth-warn");
+    }
     #[cfg(target_os = "linux")]
-    command.arg("--sandbox");
+    if sandbox {
+        command.arg("--sandbox");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = sandbox;
     #[cfg(target_os = "windows")]
-    command.arg("--stamp-windows");
+    if stamp_windows {
+        command.arg("--stamp-windows");
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = stamp_windows;
     command
         .stdout(Stdio::from(file.try_clone().expect("clone launch log")))
         .stderr(Stdio::from(file));
@@ -354,7 +493,25 @@ impl Drop for HostSentinel {
 }
 
 #[cfg(target_os = "linux")]
-fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, sentinel: &Path) {
+fn xdg_dbus_proxy_pids() -> Vec<u32> {
+    fs::read_dir("/proc")
+        .expect("read /proc")
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+            let comm = fs::read_to_string(entry.path().join("comm")).ok()?;
+            (comm.trim() == "xdg-dbus-proxy").then_some(pid)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn prove_sandbox_hides_host_sentinel(
+    base: &Path,
+    xdg: &Path,
+    apps: &Path,
+    sentinel: &Path,
+) {
     let profile = "sandbox-check";
     let added = base_command(base, xdg, apps)
         .args(["add", "vscode", profile])
@@ -364,7 +521,7 @@ fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, senti
     let probe = base.join("sandbox-probe.sh");
     fs::write(
         &probe,
-        "#!/bin/sh\nif [ -e \"$SEPARATELY_E2E_HOST_SENTINEL\" ]; then exit 81; fi\n",
+        "#!/bin/sh\npython3 -c 'import errno, os, sys\ntry:\n os.stat(sys.argv[1])\nexcept OSError as error:\n if error.errno == errno.ENOENT:\n  print(\"ENOENT\")\n  sys.exit(0)\n sys.exit(82)\nelse:\n sys.exit(81)' \"$SEPARATELY_E2E_HOST_SENTINEL\"\n",
     )
     .expect("write sandbox probe");
     #[cfg(unix)]
@@ -379,12 +536,160 @@ fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, senti
         .env("SEPARATELY_E2E_HOST_SENTINEL", sentinel)
         .output()
         .expect("run Linux sandbox probe");
+    let result = String::from_utf8_lossy(&output.stdout).into_owned();
     checked(output, "Linux sandbox sentinel probe");
+    assert_eq!(result.trim(), "ENOENT", "host sentinel probe result");
     let removed = base_command(base, xdg, apps)
         .args(["remove", "vscode", profile, "--purge"])
         .output()
         .expect("remove sandbox probe profile");
     checked(removed, "purge sandbox probe profile");
+}
+
+#[cfg(target_os = "linux")]
+fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
+    let pattern = format!("^{class_name}$");
+    let output = Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--class", pattern.as_str()])
+        .output()
+        .expect("search visible X11 windows");
+    if !output.status.success() {
+        return vec![];
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|window| {
+            let id = window.parse().ok()?;
+            let class = Command::new("xdotool")
+                .args(["getwindowclassname", window])
+                .output()
+                .ok()?;
+            class
+                .status
+                .success()
+                .then(|| (id, String::from_utf8_lossy(&class.stdout).trim().to_string()))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_linux_window_classes() {
+    let expected_alpha = format!("separately-vscode-{ALPHA}");
+    let expected_beta = format!("separately-vscode-{BETA}");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let alpha = windows_for_class(&expected_alpha);
+        let beta = windows_for_class(&expected_beta);
+        if let (Some((alpha_id, alpha_class)), Some((beta_id, beta_class))) =
+            (alpha.first(), beta.first())
+        {
+            assert_ne!(alpha_id, beta_id, "profiles share one X11 window");
+            assert_eq!(alpha_class, &expected_alpha);
+            assert_eq!(beta_class, &expected_beta);
+            return;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    panic!(
+        "did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_no_proxy_processes() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pids = xdg_dbus_proxy_pids();
+        if pids.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!("leftover xdg-dbus-proxy processes: {pids:?}");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(windows)]
+const PKEY_APPUSERMODEL_ID: windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY =
+    windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 5,
+    };
+
+#[cfg(windows)]
+unsafe extern "system" fn collect_visible_windows(
+    window: windows::Win32::Foundation::HWND,
+    parameter: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let windows = &mut *(parameter.0 as *mut Vec<windows::Win32::Foundation::HWND>);
+    if IsWindowVisible(window).as_bool() {
+        windows.push(window);
+    }
+    windows::Win32::Foundation::BOOL(1)
+}
+
+#[cfg(windows)]
+struct ComApartment;
+
+#[cfg(windows)]
+impl ComApartment {
+    fn new() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).expect("initialize COM apartment");
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe {
+            windows::Win32::System::Com::CoUninitialize();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn visible_windows_with_aumid(expected: &str) -> Vec<isize> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    let mut windows = vec![];
+    unsafe {
+        EnumWindows(
+            Some(collect_visible_windows),
+            LPARAM(&mut windows as *mut _ as isize),
+        )
+        .expect("enumerate top-level windows");
+    }
+    windows
+        .into_iter()
+        .filter_map(|window| {
+            let store = unsafe { SHGetPropertyStoreForWindow::<_, IPropertyStore>(window).ok()? };
+            let value = unsafe { store.GetValue(&PKEY_APPUSERMODEL_ID).ok()? };
+            (value.to_string() == expected).then_some(window.0 as isize)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn wait_for_aumid_window(expected: &str) -> isize {
+    let _com = ComApartment::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if let Some(window) = visible_windows_with_aumid(expected).first() {
+            return *window;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("no live top-level window reports PKEY_AppUserModel_ID={expected}");
 }
 
 #[test]
@@ -410,54 +715,43 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(not(target_os = "linux"))]
     let binary = installed_binary.as_path();
 
+    #[cfg(target_os = "linux")]
+    {
+        let baseline = xdg_dbus_proxy_pids();
+        assert!(baseline.is_empty(), "pre-existing xdg-dbus-proxy processes: {baseline:?}");
+    }
+
     create_profiles(base.path(), &xdg, &apps);
-    for (profile, marker) in [(PROFILE_ONE, "profile-one"), (PROFILE_TWO, "profile-two")] {
-        let settings_path = settings_file(base.path(), profile);
-        fs::create_dir_all(settings_path.parent().unwrap()).expect("create VS Code User dir");
-        fs::write(&settings_path, settings(marker)).expect("seed independent VS Code settings");
+    for profile in [ALPHA, BETA] {
+        seed_profile_state(base.path(), profile);
         assert_native_launcher(base.path(), &xdg, &apps, profile);
     }
 
     let shared_settings = base.path().join("shared/vscode/User/settings.json");
-    fs::create_dir_all(shared_settings.parent().unwrap()).expect("create shared settings dir");
-    fs::write(&shared_settings, settings("profile-one"))
-        .expect("write source settings for link E2E");
+    fs::create_dir_all(shared_settings.parent().unwrap())
+        .expect("create shared settings directory");
+    fs::write(&shared_settings, settings(ALPHA)).expect("write source settings for link E2E");
     let linked = base_command(base.path(), &xdg, &apps)
-        .args([
-            "link",
-            "vscode",
-            PROFILE_ONE,
-            "--share",
-            SHAREABLE_SETTINGS,
-            "--replace",
-        ])
+        .args(["link", "vscode", ALPHA, "--share", SHAREABLE_SETTINGS, "--replace"])
         .output()
         .expect("link VS Code settings");
     checked(linked, "link User/settings.json");
     let linked_diff = base_command(base.path(), &xdg, &apps)
-        .args(["diff", "vscode", PROFILE_ONE])
+        .args(["diff", "vscode", ALPHA, "--json"])
         .output()
         .expect("diff linked VS Code settings");
     let linked_diff_text = String::from_utf8_lossy(&linked_diff.stdout).into_owned();
-    checked(linked_diff, "diff linked VS Code settings");
+    checked(linked_diff, "diff linked VS Code settings as JSON");
+    assert!(linked_diff_text.contains(SHAREABLE_SETTINGS), "{linked_diff_text}");
     assert!(
-        linked_diff_text.contains(SHAREABLE_SETTINGS),
-        "{linked_diff_text}"
+        linked_diff_text.contains("\"class\":\"linked\""),
+        "diff --json did not report the shared settings as linked: {linked_diff_text}"
     );
-    assert!(
-        linked_diff_text.contains("linked") || linked_diff_text.contains("identical"),
-        "expected the shared file to be linked or hard-linked: {linked_diff_text}"
-    );
-    let independent_diff = base_command(base.path(), &xdg, &apps)
-        .args(["diff", "vscode", PROFILE_TWO])
+    let cookies = base_command(base.path(), &xdg, &apps)
+        .args(["link", "vscode", ALPHA, "--share", "Cookies"])
         .output()
-        .expect("diff independent VS Code settings");
-    let independent_diff_text = String::from_utf8_lossy(&independent_diff.stdout).into_owned();
-    checked(independent_diff, "diff independent VS Code settings");
-    assert!(
-        independent_diff_text.contains("diverged"),
-        "{independent_diff_text}"
-    );
+        .expect("reject sharing VS Code cookies");
+    expect_exit(cookies, 21, "link --share Cookies");
 
     #[cfg(target_os = "linux")]
     let _host_sentinel = {
@@ -466,90 +760,112 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         sentinel
     };
 
-    let log_one = base.path().join("vscode-one.log");
-    let log_two = base.path().join("vscode-two.log");
-    let mut one = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_ONE, &log_one);
-    let mut two = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_TWO, &log_two);
-    wait_for_app(&mut one, base.path());
-    wait_for_app(&mut two, base.path());
-    assert!(one.is_alive(), "first VS Code profile exited");
-    assert!(two.is_alive(), "second VS Code profile exited");
-    let pid_one: u32 = fs::read_to_string(base.path().join("profiles/vscode/e2e-one/lock"))
-        .expect("first profile lock")
-        .trim()
-        .parse()
-        .expect("first launcher PID");
-    let pid_two: u32 = fs::read_to_string(base.path().join("profiles/vscode/e2e-two/lock"))
-        .expect("second profile lock")
-        .trim()
-        .parse()
-        .expect("second launcher PID");
-    assert_ne!(pid_one, pid_two, "profiles share one launcher PID");
-    assert_ne!(pid_one, std::process::id());
-    assert_ne!(pid_two, std::process::id());
-    one.stop();
-    two.stop();
+    let alpha_log = base.path().join("vscode-alpha.log");
+    let beta_log = base.path().join("vscode-beta.log");
+    let mut alpha = spawn_vscode(
+        base.path(),
+        &xdg,
+        &apps,
+        binary,
+        ALPHA,
+        &alpha_log,
+        cfg!(target_os = "linux"),
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
+    );
+    let mut beta = spawn_vscode(
+        base.path(),
+        &xdg,
+        &apps,
+        binary,
+        BETA,
+        &beta_log,
+        cfg!(target_os = "linux"),
+        false,
+        false,
+    );
+    wait_for_app(&mut alpha, base.path());
+    wait_for_app(&mut beta, base.path());
+    assert!(alpha.is_alive(), "alpha VS Code profile exited");
+    assert!(beta.is_alive(), "beta VS Code profile exited");
+    assert_ne!(read_lock_pid(base.path(), ALPHA), read_lock_pid(base.path(), BETA));
+    assert_ne!(read_lock_pid(base.path(), ALPHA), std::process::id());
+    assert_ne!(read_lock_pid(base.path(), BETA), std::process::id());
 
-    for (profile, marker) in [(PROFILE_ONE, "profile-one"), (PROFILE_TWO, "profile-two")] {
-        let contents = fs::read_to_string(settings_file(base.path(), profile))
-            .expect("read persisted VS Code settings");
-        assert!(
-            contents.contains(&format!("separately-e2e-{marker}")),
-            "{contents}"
-        );
-        assert!(
-            nonempty_directory(&profile_data(base.path(), profile).join("User/globalStorage")),
-            "VS Code did not persist global storage for {profile}"
-        );
+    #[cfg(windows)]
+    {
+        let window = wait_for_aumid_window("Separately.vscode.alpha");
+        assert_ne!(window, 0, "EnumWindows returned an invalid HWND");
     }
-    assert_ne!(
-        fs::canonicalize(settings_file(base.path(), PROFILE_ONE)).unwrap(),
-        fs::canonicalize(settings_file(base.path(), PROFILE_TWO)).unwrap(),
-        "profile settings resolve to the same file"
-    );
-    assert_ne!(
-        fs::canonicalize(profile_data(base.path(), PROFILE_ONE).join("User/globalStorage"))
-            .unwrap(),
-        fs::canonicalize(profile_data(base.path(), PROFILE_TWO).join("User/globalStorage"))
-            .unwrap(),
-        "profiles share one VS Code global-storage directory"
-    );
+    #[cfg(target_os = "linux")]
+    wait_for_linux_window_classes();
 
-    let restart_log = base.path().join("vscode-restart.log");
-    let mut restarted = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_TWO, &restart_log);
-    wait_for_app(&mut restarted, base.path());
-    restarted.stop();
-    assert!(
-        nonempty_directory(&profile_data(base.path(), PROFILE_TWO).join("User/globalStorage")),
-        "VS Code global storage did not survive a relaunch"
+    alpha.stop();
+    beta.stop();
+    assert_profiles_isolated(base.path());
+    assert_no_host_vscode_config(base.path());
+    #[cfg(target_os = "linux")]
+    wait_for_no_proxy_processes();
+
+    let alpha_restart_log = base.path().join("vscode-alpha-restart.log");
+    let beta_restart_log = base.path().join("vscode-beta-restart.log");
+    let mut alpha_restarted = spawn_vscode(
+        base.path(),
+        &xdg,
+        &apps,
+        binary,
+        ALPHA,
+        &alpha_restart_log,
+        cfg!(target_os = "linux"),
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
     );
+    let mut beta_restarted = spawn_vscode(
+        base.path(),
+        &xdg,
+        &apps,
+        binary,
+        BETA,
+        &beta_restart_log,
+        cfg!(target_os = "linux"),
+        false,
+        false,
+    );
+    wait_for_app(&mut alpha_restarted, base.path());
+    wait_for_app(&mut beta_restarted, base.path());
+    assert!(alpha_restarted.is_alive(), "alpha did not survive relaunch");
+    assert!(beta_restarted.is_alive(), "beta did not survive relaunch");
+    assert_ne!(
+        read_lock_pid(base.path(), ALPHA),
+        read_lock_pid(base.path(), BETA),
+        "profiles share one launcher PID after relaunch"
+    );
+    assert_profiles_isolated(base.path());
+    alpha_restarted.stop();
+    beta_restarted.stop();
+    assert_no_host_vscode_config(base.path());
+    #[cfg(target_os = "linux")]
+    wait_for_no_proxy_processes();
 
     let unlinked = base_command(base.path(), &xdg, &apps)
-        .args([
-            "unlink",
-            "vscode",
-            PROFILE_ONE,
-            "--share",
-            SHAREABLE_SETTINGS,
-            "--copy",
-        ])
+        .args(["unlink", "vscode", ALPHA, "--share", SHAREABLE_SETTINGS, "--copy"])
         .output()
         .expect("unlink shared VS Code settings");
     checked(unlinked, "unlink shared VS Code settings");
     fs::write(&shared_settings, settings("changed-source"))
         .expect("change shared source after copy-unlink");
-    let copied = fs::read_to_string(settings_file(base.path(), PROFILE_ONE))
+    let copied = fs::read_to_string(settings_file(base.path(), ALPHA))
         .expect("read copied profile settings");
-    assert!(copied.contains("separately-e2e-profile-one"), "{copied}");
+    assert!(copied.contains("separately-e2e-alpha"), "{copied}");
     let diverged = base_command(base.path(), &xdg, &apps)
-        .args(["diff", "vscode", PROFILE_ONE])
+        .args(["diff", "vscode", ALPHA])
         .output()
         .expect("diff copied VS Code settings");
     let diverged_text = String::from_utf8_lossy(&diverged.stdout).into_owned();
     checked(diverged, "diff copied VS Code settings");
     assert!(diverged_text.contains("diverged"), "{diverged_text}");
 
-    for profile in [PROFILE_ONE, PROFILE_TWO] {
+    for profile in [ALPHA, BETA] {
         let removed = base_command(base.path(), &xdg, &apps)
             .args(["remove", "vscode", profile, "--purge"])
             .output()
@@ -566,4 +882,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         settings("changed-source"),
         "purging profiles must not remove shared settings"
     );
+    assert_no_host_vscode_config(base.path());
+    #[cfg(target_os = "linux")]
+    wait_for_no_proxy_processes();
 }

@@ -661,7 +661,10 @@ fn docs_generator_escapes_fields_and_is_deterministic() {
     assert!(page.contains("&lt;img src=x onerror=1&gt;"), "{page}");
     assert!(page.contains("&lt;1&gt;"), "{page}");
     assert!(page.contains("window_stamp: true"), "{page}");
-    assert!(page.contains("<strong>Verification Tier:</strong> <code>untested</code>"), "{page}");
+    assert!(
+        page.contains("<strong>Verification Tier:</strong> <code>untested</code>"),
+        "{page}"
+    );
     assert!(page.contains("<strong>Verified OS:</strong> —"), "{page}");
     assert!(page.contains("<strong>Last Verified:</strong> —"), "{page}");
     assert!(page.contains("separately add docs-app work"), "{page}");
@@ -670,7 +673,10 @@ fn docs_generator_escapes_fields_and_is_deterministic() {
         "{page}"
     );
     let md = docs.get("docs/generated/compatibility.md").unwrap();
-    assert!(md.contains("Verification Tier | Verified OS | Last Verified"), "{md}");
+    assert!(
+        md.contains("Verification Tier | Verified OS | Last Verified"),
+        "{md}"
+    );
     assert!(md.contains("&lt;script&gt;"), "{md}");
     assert!(md.contains("| A&amp;B"), "{md}");
     assert!(!md.contains("<script>\"'</script>"), "{md}");

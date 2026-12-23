@@ -98,6 +98,15 @@ jobs:
           "SEPARATELY_E2E_VSCODE_VERSION=${{ steps.vscode.outputs.version }}" >> $env:GITHUB_ENV
           "Official VS Code ${{ steps.vscode.outputs.version }} executable: $($exe.FullName)" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Expose official macOS app at recipe path
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app_bundle="$(dirname "$(dirname "$(dirname "$SEPARATELY_E2E_VSCODE_BIN")")")"
+          test -d "$app_bundle"
+          sudo rm -rf "/Applications/Visual Studio Code.app"
+          sudo ln -s "$app_bundle" "/Applications/Visual Studio Code.app"
+
       - name: Install Linux desktop and sandbox tools
         if: runner.os == 'Linux'
         shell: bash
