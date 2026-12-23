@@ -17,6 +17,7 @@ fn call(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("SEPARATELY_HOME", home)
         .env("XDG_DATA_HOME", home)
+        .env("SEPARATELY_APPS_DIR", home)
         .output()
         .unwrap()
 }
@@ -81,6 +82,7 @@ fn doctor_reports_healthy_with_tools() {
     let out = bin()
         .args(["doctor"])
         .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &h)
         .env("PATH", &tools)
         .output()
         .unwrap();

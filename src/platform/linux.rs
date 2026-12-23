@@ -17,6 +17,10 @@ pub fn job_assign(_state: &JobState, _pid: u32) -> Result<(), Failure> {
 
 pub fn job_wait(_state: &JobState) {}
 
+pub fn watch_windows(_state: &JobState, _aumid: &str, _icon: &Path) -> Option<super::WindowWatch> {
+    None
+}
+
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
@@ -82,6 +86,14 @@ pub fn write_launcher(
 pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
     let _ = fs::remove_file(launcher_path(dir, recipe, profile));
     let _ = fs::remove_file(profile_copy(dir, recipe, profile));
+}
+
+pub fn after_commit(_dir: &Path, _recipe: &Recipe, _profile: &str) -> Result<(), Failure> {
+    Ok(())
+}
+
+pub fn check_supported(_target: &Path) -> Result<(), Failure> {
+    Ok(())
 }
 
 /// Fixed inputs for the bubblewrap command line, so the argument order is

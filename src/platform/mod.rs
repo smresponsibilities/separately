@@ -1,5 +1,8 @@
 use crate::{Failure, Recipe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -25,6 +28,12 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
     host::resolve(recipe)
 }
 
+/// Where the macOS wrapper `.app` for this profile lives.
+#[cfg(target_os = "macos")]
+pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
+    host::launcher_path(dir, recipe, profile)
+}
+
 pub fn write_launcher(
     dir: &Path,
     recipe: &Recipe,
@@ -36,6 +45,16 @@ pub fn write_launcher(
 
 pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
     host::remove_launcher(dir, recipe, profile);
+}
+
+/// Post-commit registration (an AppUserModelId key on Windows).
+pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
+    host::after_commit(dir, recipe, profile)
+}
+
+/// The platform's own refusal (a Mac App Store sandboxed bundle).
+pub fn check_supported(target: &Path) -> Result<(), Failure> {
+    host::check_supported(target)
 }
 
 /// Fail-closed sandbox preflight (a no-op outside Linux).
@@ -75,5 +94,26 @@ impl Job {
 
     pub fn wait_empty(&self) {
         host::job_wait(&self.state);
+    }
+
+    /// Starts the in-process window stamper for this job (Windows only).
+    pub fn watch_windows(&self, aumid: &str, icon: &Path) -> Option<WindowWatch> {
+        host::watch_windows(&self.state, aumid, icon)
+    }
+}
+
+/// A running in-process window stamper; `stop` joins it within one poll.
+pub struct WindowWatch {
+    flag: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl WindowWatch {
+    /// Signals the watcher and waits for its thread to finish.
+    pub fn stop(mut self) {
+        self.flag.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
     }
 }

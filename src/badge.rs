@@ -168,6 +168,29 @@ fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
+/// A multi-size .icns with PNG-encoded ic07/ic08/ic09/ic10 chunks
+/// (128/256/512/1024 px); no iconutil dependency.
+pub fn badged_icns(badge: [u8; 3]) -> Vec<u8> {
+    let chunks: [(&[u8; 4], u32); 4] = [
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ];
+    let mut body = Vec::new();
+    for (kind, size) in chunks {
+        let png = badged_png(badge, size);
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&((png.len() + 8) as u32).to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 /// A deterministic RGBA .png of the badged glyph at `size` (stored deflate
 /// blocks, so no compressor and no dependency).
 pub fn badged_png(badge: [u8; 3], size: u32) -> Vec<u8> {
