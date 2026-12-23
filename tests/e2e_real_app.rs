@@ -451,20 +451,20 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .args(["diff", "vscode", PROFILE_ONE])
         .output()
         .expect("diff linked VS Code settings");
+    let linked_diff_text = String::from_utf8_lossy(&linked_diff.stdout).into_owned();
     checked(linked_diff, "diff linked VS Code settings");
-    let linked_diff = String::from_utf8_lossy(&linked_diff.stdout);
-    assert!(linked_diff.contains(SHAREABLE_SETTINGS), "{linked_diff}");
+    assert!(linked_diff_text.contains(SHAREABLE_SETTINGS), "{linked_diff_text}");
     assert!(
-        linked_diff.contains("linked") || linked_diff.contains("identical"),
-        "expected the shared file to be linked or hard-linked: {linked_diff}"
+        linked_diff_text.contains("linked") || linked_diff_text.contains("identical"),
+        "expected the shared file to be linked or hard-linked: {linked_diff_text}"
     );
     let independent_diff = base_command(base.path(), &xdg, &apps)
         .args(["diff", "vscode", PROFILE_TWO])
         .output()
         .expect("diff independent VS Code settings");
+    let independent_diff_text = String::from_utf8_lossy(&independent_diff.stdout).into_owned();
     checked(independent_diff, "diff independent VS Code settings");
-    let independent_diff = String::from_utf8_lossy(&independent_diff.stdout);
-    assert!(independent_diff.contains("diverged"), "{independent_diff}");
+    assert!(independent_diff_text.contains("diverged"), "{independent_diff_text}");
 
     #[cfg(target_os = "linux")]
     let _host_sentinel = {
@@ -526,26 +526,15 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         "profile settings resolve to the same file"
     );
     assert_ne!(
-        fs::canonicalize(
-            profile_data(base.path(), PROFILE_ONE).join("User/globalStorage")
-        )
-        .unwrap(),
-        fs::canonicalize(
-            profile_data(base.path(), PROFILE_TWO).join("User/globalStorage")
-        )
-        .unwrap(),
+        fs::canonicalize(profile_data(base.path(), PROFILE_ONE).join("User/globalStorage"))
+            .unwrap(),
+        fs::canonicalize(profile_data(base.path(), PROFILE_TWO).join("User/globalStorage"))
+            .unwrap(),
         "profiles share one VS Code global-storage directory"
     );
 
     let restart_log = base.path().join("vscode-restart.log");
-    let mut restarted = spawn_vscode(
-        base.path(),
-        &xdg,
-        &apps,
-        binary,
-        PROFILE_TWO,
-        &restart_log,
-    );
+    let mut restarted = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_TWO, &restart_log);
     wait_for_app(&mut restarted, base.path());
     restarted.stop();
     assert!(
@@ -574,12 +563,9 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .args(["diff", "vscode", PROFILE_ONE])
         .output()
         .expect("diff copied VS Code settings");
+    let diverged_text = String::from_utf8_lossy(&diverged.stdout).into_owned();
     checked(diverged, "diff copied VS Code settings");
-    assert!(
-        String::from_utf8_lossy(&diverged.stdout).contains("diverged"),
-        "{}",
-        String::from_utf8_lossy(&diverged.stdout)
-    );
+    assert!(diverged_text.contains("diverged"), "{diverged_text}");
 
     for profile in [PROFILE_ONE, PROFILE_TWO] {
         let removed = base_command(base.path(), &xdg, &apps)
