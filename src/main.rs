@@ -258,11 +258,13 @@ fn main() {
                                 })
                             }
                         };
+                        // The window's icon handle must outlive the app: stop the
+                        // watcher (and destroy the HICON) only once the job is empty.
+                        job.wait_empty();
                         #[cfg(target_os = "windows")]
                         if let Some(watch) = window_watch {
                             watch.stop();
                         }
-                        job.wait_empty();
                         #[cfg(target_os = "linux")]
                         drop(dbus_proxy);
                         let _ = unlock_profile(&base, &args[1], &args[2]);

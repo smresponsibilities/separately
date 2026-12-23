@@ -51,6 +51,7 @@ fn wrapper_apps_are_valid_unique_and_removed() {
         let launcher = app.join("Contents").join("MacOS").join("launcher");
         let script = fs::read_to_string(&launcher).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+        assert!(script.contains("command -v separately"), "{script}");
         let mode = fs::metadata(&launcher).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "launcher is executable");
     }

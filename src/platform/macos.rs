@@ -160,7 +160,7 @@ pub fn write_launcher(
     fs::write(
         &launcher,
         format!(
-            "#!/bin/sh\nexec {} run {} {}\n",
+            "#!/bin/sh\nexe={}\nif [ ! -x \"$exe\" ]; then\n  exe=$(command -v separately) || exit 127\nfi\nexec \"$exe\" run {} {}\n",
             sh_quote(&exe),
             sh_quote(&recipe.id),
             sh_quote(profile)
