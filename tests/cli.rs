@@ -279,8 +279,6 @@ fn docs_gen_writes_and_checks_the_site() {
     assert_eq!(code(&check), 0, "{}", stderr(&check));
 }
 
-
-
 #[test]
 fn version_flag_prints_the_package_version() {
     let h = home("version");
