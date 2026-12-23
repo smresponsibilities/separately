@@ -254,8 +254,6 @@ fn read_only_commands_leave_the_store_alone() {
     assert!(corrupt_backups(&h).is_empty());
 }
 
-
-
 #[test]
 fn docs_gen_writes_and_checks_the_site() {
     let h = home("docsgen");

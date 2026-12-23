@@ -572,8 +572,6 @@ fn doctor_is_read_only_and_reports_a_corrupt_store() {
     assert!(corrupt_backups(&base).is_empty());
 }
 
-
-
 #[test]
 fn docs_generator_escapes_fields_and_is_deterministic() {
     assert_eq!(
@@ -605,9 +603,7 @@ fn docs_generator_escapes_fields_and_is_deterministic() {
         page.contains("separately link docs-app work --share &#39;a b&#39;\\&#39;&#39;c&#39;"),
         "{page}"
     );
-    let md = docs
-        .get("docs/generated/compatibility.md")
-        .unwrap();
+    let md = docs.get("docs/generated/compatibility.md").unwrap();
     assert!(md.contains("&lt;script&gt;"), "{md}");
     assert!(md.contains("| A&amp;B"), "{md}");
     assert!(!md.contains("<script>\"'</script>"), "{md}");
@@ -635,9 +631,7 @@ fn docs_generator_escapes_fields_and_is_deterministic() {
         assert!(sitemap.contains(&format!("/separately/apps/{slug}/")));
         assert!(site.contains_key(&format!("site/separately/apps/{slug}/index.html")));
     }
-    let cursor = site
-        .get("site/separately/apps/cursor/index.html")
-        .unwrap();
+    let cursor = site.get("site/separately/apps/cursor/index.html").unwrap();
     assert!(cursor.contains("rel=\"canonical\""), "{cursor}");
     assert!(cursor.contains("https://shivammahajan.com/separately/apps/cursor/"));
     assert!(cursor.contains("separately link cursor work --share extensions"));
@@ -657,7 +651,9 @@ fn docs_gen_writes_and_checks_lf_normalized_files() {
     assert_eq!(docs_gen(&dir, false).unwrap(), 11);
     assert_eq!(docs_gen(&dir, true).unwrap(), 11);
     let page = dir.join("site/separately/apps/cursor/index.html");
-    let crlf = std::fs::read_to_string(&page).unwrap().replace('\n', "\r\n");
+    let crlf = std::fs::read_to_string(&page)
+        .unwrap()
+        .replace('\n', "\r\n");
     std::fs::write(&page, crlf).unwrap();
     assert_eq!(docs_gen(&dir, true).unwrap(), 11);
     std::fs::write(&page, "stale\n").unwrap();
