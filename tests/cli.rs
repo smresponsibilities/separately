@@ -278,3 +278,13 @@ fn docs_gen_writes_and_checks_the_site() {
     let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
     assert_eq!(code(&check), 0, "{}", stderr(&check));
 }
+
+#[test]
+fn version_flag_prints_the_package_version() {
+    let h = home("version");
+    let out = call(&h, &["--version"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.starts_with("separately "), "{text}");
+    assert!(text.trim().ends_with(env!("CARGO_PKG_VERSION")), "{text}");
+}

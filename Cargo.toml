@@ -8,6 +8,15 @@ description = "Run the same desktop app twice with separate logins and taskbar i
 homepage = "https://shivammahajan.com/separately/"
 repository = "https://github.com/smresponsibilities/separately"
 
+[workspace]
+resolver = "2"
+members = ["fixtures/canary-app"]
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+
 [dependencies]
 
 [target.'cfg(windows)'.dependencies]

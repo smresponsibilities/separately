@@ -1,0 +1,508 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "Rehearsal: build and validate without publishing a GitHub Release"
+        type: boolean
+        default: true
+      version:
+        description: "Version to stamp during rehearsal"
+        type: string
+        default: "0.0.1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: meta
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      rehearsal: ${{ steps.meta.outputs.rehearsal }}
+    steps:
+      - name: Compute release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=""
+          rehearsal="true"
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            rehearsal="false"
+          else
+            version="${{ inputs.version }}"
+            if [ -z "$version" ]; then version="0.0.1"; fi
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.rehearsal }}" = "false" ]; then
+              rehearsal="false"
+            fi
+          fi
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "invalid release version: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "rehearsal=$rehearsal" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release metadata"
+            echo ""
+            echo "- version: \`${version}\`"
+            echo "- rehearsal: \`${rehearsal}\`"
+            echo "- event: \`${{ github.event_name }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            kind: windows
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            kind: linux
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            kind: macos
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            kind: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp Cargo version for the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
+          rm -f Cargo.toml.bak
+          grep -n "^version = \"${version}\"" Cargo.toml
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev fakeroot
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --target ${{ matrix.target }} --bin separately
+      - name: Assert stripped binary is under 10 MB
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          bin="target/${target}/release/separately"
+          if [ "${{ runner.os }}" = "Windows" ]; then bin="${bin}.exe"; fi
+          test -f "$bin"
+          size=$(wc -c < "$bin" | tr -d ' ')
+          limit=10485760
+          echo "separately binary size for ${target}: ${size} bytes"
+          if [ "$size" -ge "$limit" ]; then
+            echo "binary size ${size} bytes is not under ${limit} bytes" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          printf '%s %s\n' "${{ matrix.target }}" "$size" > "dist/size-${{ matrix.target }}.txt"
+      - name: Package (Windows zip)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: |
+          $version = "${{ needs.meta.outputs.version }}"
+          $asset = "separately-v$version-x86_64-pc-windows-msvc.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/separately.exe", "LICENSE", "README.md" -DestinationPath "dist/$asset" -Force
+          Get-Item "dist/$asset" | Select-Object Name, Length
+      - name: Package (Linux tar.gz + deb)
+        if: matrix.kind == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          asset="separately-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+          rm -rf stage && mkdir -p stage
+          cp target/x86_64-unknown-linux-gnu/release/separately LICENSE README.md stage/
+          tar -czf "dist/${asset}" -C stage separately LICENSE README.md
+          deb="separately-v${version}-x86_64-unknown-linux-gnu.deb"
+          root=".deb-root"
+          rm -rf "$root"
+          mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/doc/separately"
+          cp target/x86_64-unknown-linux-gnu/release/separately "$root/usr/bin/separately"
+          cp LICENSE "$root/usr/share/doc/separately/copyright"
+          cp README.md "$root/usr/share/doc/separately/README.md"
+          cat > "$root/DEBIAN/control" <<EOF
+          Package: separately
+          Version: ${version}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Shivam Mahajan <116661430+smresponsibilities@users.noreply.github.com>
+          Homepage: https://shivammahajan.com/separately/
+          Description: Run the same desktop app twice with separate logins and taskbar icons.
+           Recipe-driven profile launcher for Windows, Linux and macOS.
+          EOF
+          dpkg-deb --build --root-owner-group "$root" "dist/${deb}"
+          rm -rf "$root"
+          ls -l dist/*.tar.gz dist/*.deb
+      - name: Package (macOS tar.gz)
+        if: matrix.kind == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          asset="separately-v${version}-${{ matrix.target }}.tar.gz"
+          rm -rf stage && mkdir -p stage
+          cp "target/${{ matrix.target }}/release/separately" LICENSE README.md stage/
+          tar -czf "dist/${asset}" -C stage separately LICENSE README.md
+          ls -l "dist/${asset}"
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  assemble:
+    name: assemble
+    needs: [meta, build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      targets_complete: ${{ steps.plan.outputs.targets_complete }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download target artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Plan artifacts and write SHA256SUMS
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          mkdir -p dist
+          assets=(
+            "separately-v${version}-x86_64-pc-windows-msvc.zip"
+            "separately-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+            "separately-v${version}-x86_64-unknown-linux-gnu.deb"
+            "separately-v${version}-aarch64-apple-darwin.tar.gz"
+            "separately-v${version}-x86_64-apple-darwin.tar.gz"
+          )
+          present=()
+          missing=()
+          for asset in "${assets[@]}"; do
+            if [ -f "dist/$asset" ]; then present+=("$asset"); else missing+=("$asset"); fi
+          done
+          if [ "${#present[@]}" -gt 0 ]; then
+            (cd dist && sha256sum "${present[@]}" | LC_ALL=C sort -k2 > SHA256SUMS.txt)
+          else
+            : > dist/SHA256SUMS.txt
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then complete=true; else complete=false; fi
+          echo "targets_complete=$complete" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release assembly"
+            echo ""
+            echo "- version: \`${version}\`"
+            echo "- rehearsal: \`${{ needs.meta.outputs.rehearsal }}\`"
+            echo "- targets_complete: \`${complete}\`"
+            if [ "${#missing[@]}" -gt 0 ]; then echo "- missing assets: \`${missing[*]}\`"; fi
+            echo ""
+            echo "| Target | Size (bytes) |"
+            echo "| --- | ---: |"
+            for f in dist/size-*.txt; do
+              if [ -f "$f" ]; then
+                read -r t s < "$f"
+                echo "| \`${t}\` | ${s} |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ needs.meta.outputs.rehearsal }}" != "true" ] && [ "$complete" != "true" ]; then
+            echo "fail-closed release: missing assets: ${missing[*]}" >&2
+            exit 1
+          fi
+      - name: Render package-manager manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging/render.sh "${{ needs.meta.outputs.version }}" dist/SHA256SUMS.txt dist/packaging
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Validate license evidence and prepare SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
+          rm -f Cargo.toml.bak
+          python3 packaging/check-licenses.py
+      - name: Generate CycloneDX 1.6 SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --format json --spec-version 1.6 --target all --override-filename sbom.cdx --quiet
+          if [ ! -f sbom.cdx.json ]; then
+            echo "cargo-cyclonedx did not write sbom.cdx.json" >&2
+            find . -maxdepth 4 -name '*.json' -print >&2 || true
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("sbom.cdx.json", encoding="utf-8") as f:
+              data = json.load(f)
+          assert data.get("bomFormat") == "CycloneDX", data.get("bomFormat")
+          assert data.get("specVersion") == "1.6", data.get("specVersion")
+          print("sbom ok:", data.get("bomFormat"), data.get("specVersion"))
+          PY
+          cp sbom.cdx.json dist/sbom.cdx.json
+          rm -f sbom.cdx.json
+      - name: Upload release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+          if-no-files-found: error
+
+  validate-homebrew:
+    name: validate-homebrew
+    needs: [meta, assemble]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: release-bundle
+          path: bundle
+      - name: Install Linux sandbox tools for doctor
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy dbus desktop-file-utils
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Validate rendered Homebrew formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          archive="$PWD/bundle/separately-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+          if [ ! -f "$archive" ]; then
+            if [ "${{ needs.meta.outputs.rehearsal }}" = "true" ]; then
+              echo "Homebrew validation skipped: linux archive not built (targets_complete=${{ needs.assemble.outputs.targets_complete }})" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "linux archive missing: $archive" >&2
+            exit 1
+          fi
+          test -f bundle/SHA256SUMS.txt
+          bash packaging/render.sh "$version" bundle/SHA256SUMS.txt rendered http://127.0.0.1:8123
+          formula="$PWD/rendered/homebrew/separately.rb"
+          if ! command -v brew >/dev/null 2>&1; then
+            for p in /home/linuxbrew/.linuxbrew/bin/brew /opt/homebrew/bin/brew /usr/local/bin/brew; do
+              if [ -x "$p" ]; then eval "$("$p" shellenv)"; break; fi
+            done
+          fi
+          command -v brew >/dev/null 2>&1
+          eval "$(brew shellenv)"
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew tap-new --no-git separately/rehearsal
+          tap="$(brew --repo separately/rehearsal)"
+          mkdir -p "$tap/Formula"
+          cp "$formula" "$tap/Formula/separately.rb"
+          brew trust separately/rehearsal
+          python3 -m http.server 8123 --bind 127.0.0.1 --directory "$PWD/bundle" >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; brew uninstall --force separately >/dev/null 2>&1 || true; brew untap separately/rehearsal >/dev/null 2>&1 || true' EXIT
+          sleep 1
+          brew audit --formula separately/rehearsal/separately
+          brew install --formula separately/rehearsal/separately
+          hash -r
+          sep="$(brew --prefix)/bin/separately"
+          test -x "$sep"
+          "$sep" --version
+          "$sep" doctor
+          brew uninstall --force separately
+          brew untap separately/rehearsal
+
+  validate-scoop:
+    name: validate-scoop
+    needs: [meta, assemble]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: release-bundle
+          path: bundle
+      - name: Validate rendered Scoop manifest and local install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ needs.meta.outputs.version }}"
+          $archive = Join-Path $PWD "bundle\separately-v${version}-x86_64-pc-windows-msvc.zip"
+          if (-not (Test-Path $archive)) {
+            if ("${{ needs.meta.outputs.rehearsal }}" -eq "true") {
+              Add-Content $env:GITHUB_STEP_SUMMARY "Scoop validation skipped: windows archive not built (targets_complete=${{ needs.assemble.outputs.targets_complete }})"
+              exit 0
+            }
+            throw "windows archive missing: $archive"
+          }
+          $manifestSrc = Join-Path $PWD "bundle\packaging\scoop\separately.json"
+          $manifestObj = Get-Content -Raw $manifestSrc | ConvertFrom-Json
+          if ($manifestObj.version -ne $version) { throw "scoop manifest version mismatch" }
+          $expectedHash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLower()
+          if ($manifestObj.architecture.'64bit'.hash.ToLower() -ne $expectedHash) { throw "scoop manifest hash mismatch" }
+          $work = Join-Path $env:RUNNER_TEMP "scoop-validate"
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $manifestObj.architecture.'64bit'.url = "http://127.0.0.1:8123/separately-v${version}-x86_64-pc-windows-msvc.zip"
+          $manifest = Join-Path $work "separately.json"
+          ($manifestObj | ConvertTo-Json -Depth 10) | Set-Content -Encoding utf8 $manifest
+          if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+            $env:SCOOP = 'C:\scoop'
+            $installer = Join-Path $work "install-scoop.ps1"
+            Invoke-WebRequest -UseBasicParsing https://get.scoop.sh -OutFile $installer
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -RunAsAdmin
+            $env:PATH = "C:\scoop\shims;$env:PATH"
+          }
+          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8123','--bind','127.0.0.1','--directory', (Join-Path $PWD 'bundle')) -PassThru -WindowStyle Hidden
+          try {
+            Start-Sleep -Seconds 2
+            scoop install $manifest
+            $prefix = (scoop prefix separately).Trim()
+            $exe = Join-Path $prefix "separately.exe"
+            if (-not (Test-Path $exe)) { throw "installed binary not found: $exe" }
+            & $exe --version
+            & $exe doctor
+            scoop uninstall separately
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
+
+  validate-winget:
+    name: validate-winget
+    needs: [meta, assemble]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: release-bundle
+          path: bundle
+      - name: Validate WinGet manifest and portable archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ needs.meta.outputs.version }}"
+          $archive = Join-Path $PWD "bundle\separately-v${version}-x86_64-pc-windows-msvc.zip"
+          $manifestDir = Join-Path $PWD "bundle\packaging\winget"
+          if (-not (Test-Path $archive) -or -not (Test-Path $manifestDir)) {
+            if ("${{ needs.meta.outputs.rehearsal }}" -eq "true") {
+              Add-Content $env:GITHUB_STEP_SUMMARY "WinGet validation skipped: windows archive or WinGet manifest not built (targets_complete=${{ needs.assemble.outputs.targets_complete }})"
+              exit 0
+            }
+            throw "windows archive or rendered WinGet manifest missing"
+          }
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "winget is not available on this runner" }
+          $lines = & winget validate --manifest $manifestDir 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $lines | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) {
+            $unsigned = [uint32]([int64]$code -band 0xFFFFFFFF)
+            if ($unsigned -ne 0x8A150028) { throw "winget validate failed with exit code $code`n$($lines -join "`n")" }
+            $allowed = @(
+              'The InstallerUrl',
+              'InstallerSha256',
+              'ManifestVersion'
+            )
+            $warnings = @($lines | Where-Object { $_ -match '(?i)warning|warn' })
+            if ($warnings.Count -eq 0) {
+              $warnings = @($lines | Where-Object { $_.Trim().Length -gt 0 })
+            }
+            if ($warnings.Count -eq 0) { throw "winget validate returned 0x8A150028 with no parsed warnings" }
+            foreach ($w in $warnings) {
+              $known = $false
+              foreach ($a in $allowed) { if ($w -like "*$a*") { $known = $true; break } }
+              if (-not $known) { throw "unexpected winget validate warning: $w" }
+            }
+            Write-Host "winget validate warnings allowlisted (0x8A150028)"
+          } else {
+            Write-Host "winget validate passed cleanly"
+          }
+          $work = Join-Path $env:RUNNER_TEMP "winget-portable"
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $work -Force
+          $exe = Join-Path $work "separately.exe"
+          if (-not (Test-Path $exe)) { throw "portable archive does not contain separately.exe at its root" }
+          & $exe --version
+          & $exe doctor
+          & $exe docs-gen --check --out $PWD
+
+  publish:
+    name: publish
+    needs: [meta, assemble]
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.meta.outputs.rehearsal == 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify all targets assembled
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.assemble.outputs.targets_complete }}" != "true" ]; then
+            echo "refusing to publish a partial release (targets_complete=${{ needs.assemble.outputs.targets_complete }})" >&2
+            exit 1
+          fi
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ needs.meta.outputs.version }}"
+          test -f dist/SHA256SUMS.txt
+          test -f dist/sbom.cdx.json
+          gh release create "v${version}" \
+            dist/separately-v*.zip \
+            dist/separately-v*.tar.gz \
+            dist/separately-v*.deb \
+            dist/SHA256SUMS.txt \
+            dist/sbom.cdx.json \
+            --title "Separately v${version}" \
+            --generate-notes

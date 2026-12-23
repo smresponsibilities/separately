@@ -53,3 +53,16 @@ jobs:
         run: dbus-run-session -- cargo test --workspace --test linux
       - name: Docs drift gate
         run: cargo run --quiet -- docs-gen --check --out .
+      - name: Release binary size gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --bin separately
+          bin="target/release/separately"
+          if [ "${{ runner.os }}" = "Windows" ]; then bin="${bin}.exe"; fi
+          size=$(wc -c < "$bin" | tr -d ' ')
+          echo "release binary size on ${{ runner.os }}: ${size} bytes"
+          if [ "$size" -ge 10485760 ]; then
+            echo "release binary is ${size} bytes (limit 10485760 bytes)" >&2
+            exit 1
+          fi

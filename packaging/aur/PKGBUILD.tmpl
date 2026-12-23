@@ -1,0 +1,17 @@
+# Maintainer: Shivam Mahajan <116661430+smresponsibilities@users.noreply.github.com>
+pkgname=separately-bin
+pkgver={{VERSION}}
+pkgrel=1
+pkgdesc="Run the same desktop app twice with separate logins and taskbar icons"
+arch=('x86_64')
+url="https://shivammahajan.com/separately/"
+license=('MIT')
+provides=('separately')
+conflicts=('separately')
+source=("${pkgname}-${pkgver}.tar.gz::{{BASE_URL}}/separately-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('{{SHA256_LINUX_X64}}')
+
+package() {
+  install -Dm755 "${srcdir}/separately" "${pkgdir}/usr/bin/separately"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

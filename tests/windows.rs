@@ -1,5 +1,7 @@
 #![cfg(target_os = "windows")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -66,13 +68,14 @@ fn stamp_windows_exits_cleanly_with_the_profile() {
     assert_eq!(code(&added), 0, "{}", stderr(&added));
     let data = h.join("profiles").join("cursor").join("stamp").join("data");
     let token = data.join("token.txt");
+    let canary_bin = common::canary_app().to_string_lossy().into_owned();
     let mut run = Command::new(env!("CARGO_BIN_EXE_separately"))
         .args([
             "run",
             "cursor",
             "stamp",
             "--binary-path",
-            env!("CARGO_BIN_EXE_canary-app"),
+            canary_bin.as_str(),
             "--stamp-windows",
         ])
         .env("SEPARATELY_HOME", &h)
