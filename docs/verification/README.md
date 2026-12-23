@@ -27,8 +27,10 @@ logs remain untouched, including if a Windows process still holds a file open. A
 during use must exit 30 without changing ownership or disturbing the other profile.
 After both editors exit, a purge must preserve the separately shared source.
 
-On Windows the receipt reports distinct visible AUMID windows. On Linux it
-reports process-owned X11 windows and the actual WM_CLASS comparison; a shared
+On Windows the receipt reports distinct visible AUMID windows. The final
+cleanup probes delete sharing after process shutdown, without mutating files,
+before single-attempt purge; a stuck handle is reported by relative path.
+On Linux the receipt reports process-owned X11 windows and the actual WM_CLASS comparison; a shared
 class is explicitly unsupported for grouping. On macOS both generated wrapper
 executables are used, but Dock/window grouping is not measured, so its window
 fields are null. None of these receipts verify physical hardware, real sign-in,

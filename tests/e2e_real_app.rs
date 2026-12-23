@@ -1010,6 +1010,116 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
     }
 }
 
+#[cfg(windows)]
+fn windows_delete_share_blocker(root: &Path) -> std::io::Result<Option<(PathBuf, i32)>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    const READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const SHARE_READ_WRITE_DELETE: u32 = 0x0000_0007;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000; // CreateFile requires this for directories.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const REPARSE_POINT: u32 = 0x0000_0400;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        // Ask the OS about DELETE sharing and read attributes without setting
+        // FILE_FLAG_DELETE_ON_CLOSE, changing permissions, or mutating files.
+        let handle = match fs::OpenOptions::new()
+            .access_mode(DELETE_ACCESS | READ_ATTRIBUTES)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(handle) => handle,
+            Err(error) => match error.raw_os_error() {
+                Some(code @ (32 | 33)) => return Ok(Some((path, code))),
+                _ if path != root && error.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => {
+                    return Err(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "could not check delete sharing at {}: {error}",
+                            path.display()
+                        ),
+                    ));
+                }
+            },
+        };
+        let metadata = handle.metadata()?;
+        drop(handle);
+        // Inspect the entry itself, never recurse through a link or junction.
+        if metadata.is_dir() && metadata.file_attributes() & REPARSE_POINT == 0 {
+            match fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        pending.push(entry?.path());
+                    }
+                }
+                Err(error) if path != root && error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn wait_for_windows_delete_sharing(root: &Path, profile: &str) {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(12);
+    let mut first_blocker = None;
+    loop {
+        let Some((path, code)) = windows_delete_share_blocker(root).unwrap_or_else(|error| {
+            panic!("Windows delete-sharing check failed for {profile}: {error}")
+        }) else {
+            println!(
+                "VS Code Windows {profile}: delete sharing ready after {} ms, first blocker: {first_blocker:?}",
+                started.elapsed().as_millis()
+            );
+            return;
+        };
+        let relative = path
+            .strip_prefix(root)
+            .expect("only profile entries are probed");
+        first_blocker.get_or_insert_with(|| (relative.to_path_buf(), code));
+        assert!(
+            Instant::now() < deadline,
+            "VS Code Windows {profile} still has a sharing blocker at {relative:?}: OS error {code}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_delete_sharing_distinguishes_an_open_log_from_a_blocking_handle() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = TempTree::new();
+    let logs = tmp.path().join("logs/window1");
+    fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("renderer.log");
+    fs::write(&log, "untouched fixture").unwrap();
+    let blocked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&log)
+        .unwrap();
+    assert_eq!(
+        windows_delete_share_blocker(tmp.path()).unwrap(),
+        Some((log.clone(), 32))
+    );
+    drop(blocked);
+    let shared = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(7)
+        .open(&log)
+        .unwrap();
+    assert_eq!(windows_delete_share_blocker(tmp.path()).unwrap(), None);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "untouched fixture");
+    drop(shared);
+}
+
 #[cfg(target_os = "linux")]
 fn wait_for_no_proxy_processes() {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1380,6 +1490,21 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     assert!(diverged_text.contains("diverged"), "{diverged_text}");
 
     for profile in [ALPHA, BETA] {
+        #[cfg(windows)]
+        {
+            // taskkill reports termination before every file handle is
+            // guaranteed to be available to remove. Wait for the boundary
+            // without retrying or weakening the actual purge command.
+            wait_for_windows_delete_sharing(
+                &base.path().join("profiles/vscode").join(profile),
+                profile,
+            );
+            receipt.record(if profile == ALPHA {
+                "alpha_delete_sharing_ready"
+            } else {
+                "beta_delete_sharing_ready"
+            });
+        }
         let removed = base_command(base.path(), &xdg, &apps)
             .args(["remove", "vscode", profile, "--purge"])
             .output()
