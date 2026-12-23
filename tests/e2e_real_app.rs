@@ -168,9 +168,7 @@ fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
             .join(profile)
             .join(format!("vscode-{profile}.lnk"));
         assert!(launcher.is_file(), "missing {}", launcher.display());
-        let key = format!(
-            r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}"
-        );
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}");
         let output = Command::new("reg.exe")
             .args(["query", key.as_str(), "/v", "DisplayName"])
             .output()
@@ -205,9 +203,7 @@ fn assert_native_launcher_removed(base: &Path, xdg: &Path, apps: &Path, profile:
     );
     #[cfg(windows)]
     {
-        let key = format!(
-            r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}"
-        );
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}");
         let output = Command::new("reg.exe")
             .args(["query", key.as_str()])
             .output()
@@ -475,22 +471,8 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
 
     let log_one = base.path().join("vscode-one.log");
     let log_two = base.path().join("vscode-two.log");
-    let mut one = spawn_vscode(
-        base.path(),
-        &xdg,
-        &apps,
-        binary,
-        PROFILE_ONE,
-        &log_one,
-    );
-    let mut two = spawn_vscode(
-        base.path(),
-        &xdg,
-        &apps,
-        binary,
-        PROFILE_TWO,
-        &log_two,
-    );
+    let mut one = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_ONE, &log_one);
+    let mut two = spawn_vscode(base.path(), &xdg, &apps, binary, PROFILE_TWO, &log_two);
     wait_for_app(&mut one, base.path());
     wait_for_app(&mut two, base.path());
     assert!(one.is_alive(), "first VS Code profile exited");
@@ -514,7 +496,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     for (profile, marker) in [(PROFILE_ONE, "profile-one"), (PROFILE_TWO, "profile-two")] {
         let contents = fs::read_to_string(settings_file(base.path(), profile))
             .expect("read persisted VS Code settings");
-        assert!(contents.contains(&format!("separately-e2e-{marker}")), "{contents}");
+        assert!(
+            contents.contains(&format!("separately-e2e-{marker}")),
+            "{contents}"
+        );
         assert!(
             nonempty_directory(&profile_data(base.path(), profile).join("User/globalStorage")),
             "VS Code did not persist global storage for {profile}"
