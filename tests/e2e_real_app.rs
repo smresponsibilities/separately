@@ -307,7 +307,20 @@ fn assert_profiles_isolated(base: &Path) {
         "profile data directories resolve to the same location"
     );
     for profile in [ALPHA, BETA] {
-        let state_db = profile_data(base, profile).join("User/globalStorage/state.vscdb");
+        // --user-data-dir alone does not move VS Code's early runtime config.
+        // The Linux sandbox maps its private HOME to data/home; other OSes
+        // use the launched editor's profile-scoped HOME or USERPROFILE.
+        let data = profile_data(base, profile);
+        let private_home = if cfg!(target_os = "linux") {
+            data.join("home")
+        } else {
+            data.clone()
+        };
+        assert!(
+            private_home.join(".vscode/argv.json").is_file(),
+            "{profile} lacks a private VS Code runtime configuration"
+        );
+        let state_db = data.join("User/globalStorage/state.vscdb");
         assert!(
             state_db.is_file(),
             "missing VS Code state database: {}",
