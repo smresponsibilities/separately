@@ -369,7 +369,10 @@ fn link_share_symlink_and_guard() {
 #[test]
 fn launcher_generators() {
     let r = find_recipe("discord").unwrap();
-    let entry = desktop_entry(&r, "alt", &PathBuf::from("/tmp/icon.svg"));
+    let icon = PathBuf::from("/tmp/icon.svg");
+    let entry = desktop_entry(&r, "alt", &icon, &std::env::current_exe().unwrap()).unwrap();
+    assert!(entry.contains("\nTryExec="));
+    assert!(desktop_entry(&r, "alt", &icon, std::path::Path::new("separately")).is_err());
     assert!(entry.contains("StartupWMClass=separately-discord-alt"));
     assert!(macos_plist(&r, "alt").contains("com.separately.discord.alt"));
     assert!(windows_launcher(&r, "alt").contains("experimental"));
