@@ -114,7 +114,10 @@ fn shareable_text(recipe: &Recipe) -> String {
 fn caveats_text(recipe: &Recipe) -> String {
     let mut parts = vec![];
     if recipe.status == Status::Unsupported && !recipe.reason.is_empty() {
-        parts.push(format!("Unsupported: {}", recipe.reason));
+        parts.push(format!(
+            "Unsupported: {}",
+            recipe.reason.trim_end_matches('.')
+        ));
     }
     parts.extend(recipe.caveats.iter().cloned());
     if parts.is_empty() {
