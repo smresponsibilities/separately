@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Separately — Run the Same Desktop App Twice with Separate Logins</title>
+<meta name="description" content="Run the same desktop app twice with separate logins, data directories and taskbar or dock identities on Windows, Linux and macOS. Free, open source, no account, no telemetry." />
+<link rel="canonical" href="https://shivammahajan.com/separately/" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Separately","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows, Linux, macOS","description":"Run the same desktop app twice with separate logins, data directories and taskbar or dock identities on Windows, Linux and macOS. Free, open source, no account, no telemetry.","url":"https://shivammahajan.com/separately/","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<style>body{font-family:system-ui,sans-serif;line-height:1.5;margin:0 auto;max-width:54rem;padding:1rem}header{border-bottom:1px solid #8886;margin-bottom:1.5rem;padding-bottom:.75rem}footer{border-top:1px solid #8886;margin-top:2rem;padding-top:.75rem}nav a{margin-right:1rem}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}pre{overflow-x:auto;padding:1rem;border:1px solid #8886;border-radius:6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top}</style>
+</head>
+<body>
+<header><nav><a href="/separately/">Separately</a> <a href="/separately/apps/">All apps</a></nav></header>
+<main>
+<h1>Run the same desktop app twice</h1>
+<p>Separately is a free, open-source, recipe-driven profile launcher for Windows, Linux and macOS. It gives every profile its own data directory, login session and taskbar or dock identity — no account, no telemetry, no binary patching.</p>
+<p><a href="/separately/apps/">App compatibility and supported recipes</a> · <a href="https://github.com/smresponsibilities/separately/blob/main/docs/generated/compatibility.md">Compatibility matrix</a> · <a href="https://github.com/smresponsibilities/separately">Source on GitHub</a></p>
+<h2>Apps</h2>
+<ul>
+<li><a href="/separately/apps/claude-desktop/">Claude Desktop</a> — <strong>untested</strong></li>
+<li><a href="/separately/apps/cursor/">Cursor</a> — <strong>untested</strong></li>
+<li><a href="/separately/apps/discord/">Discord</a> — <strong>untested</strong></li>
+<li><a href="/separately/apps/microsoft-teams/">Microsoft Teams</a> — <strong>unsupported</strong></li>
+<li><a href="/separately/apps/slack/">Slack</a> — <strong>untested</strong></li>
+<li><a href="/separately/apps/telegram/">Telegram Desktop</a> — <strong>untested</strong></li>
+<li><a href="/separately/apps/vscode/">VS Code</a> — <strong>untested</strong></li>
+</ul>
+<h2>Isolation by OS</h2>
+<p>Windows uses per-profile <code>.lnk</code> shortcuts with an <code>AppUserModelId</code> and an in-process window stamper; Linux can run under bubblewrap with a filtered D-Bus session bus; macOS gets a wrapper <code>.app</code> with its own bundle identifier. Mac App Store bundles carrying <code>Contents/_MASReceipt/receipt</code> are refused because their container ignores an isolated data dir.</p>
+</main>
+<footer><p>Separately is free and open source — no account, no telemetry. <a href="https://github.com/smresponsibilities/separately">Source on GitHub</a>.</p></footer>
+</body>
+</html>
