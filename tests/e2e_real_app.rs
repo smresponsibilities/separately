@@ -441,7 +441,11 @@ fn has_new_renderer_log(logs: &Path, prior_sessions: &BTreeSet<PathBuf>) -> std:
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("window"))
-                && window.join("renderer.log").is_file()
+                // A new pathname must not attest an older renderer through a link.
+                && window
+                    .join("renderer.log")
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.file_type().is_file())
             {
                 return Ok(true);
             }
@@ -472,6 +476,27 @@ fn stale_sessions_cannot_prove_renderer_start_even_with_live_open_files() {
     assert!(has_new_renderer_log(&logs, &prior_sessions).unwrap());
     assert!(old.join("renderer.log").is_file());
     drop(still_open);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_previous_renderer_is_not_fresh_renderer_evidence() {
+    let tmp = TempTree::new();
+    let logs = tmp.path().join("logs");
+    let old = logs.join("old-session/window1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("renderer.log"), "previous fixture").unwrap();
+    let prior_sessions = log_session_dirs(&logs).unwrap();
+
+    let new = logs.join("new-session/window1");
+    fs::create_dir_all(&new).unwrap();
+    let log = new.join("renderer.log");
+    std::os::unix::fs::symlink(old.join("renderer.log"), &log).unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+
+    fs::remove_file(&log).unwrap();
+    fs::write(&log, "fresh fixture").unwrap();
+    assert!(has_new_renderer_log(&logs, &prior_sessions).unwrap());
 }
 
 fn wait_for_app(app: &mut RunningApp, base: &Path) {
