@@ -793,23 +793,32 @@ fn visible_aumid_windows() -> Vec<(isize, String)> {
 }
 
 #[cfg(windows)]
-fn wait_for_aumid_window(expected: &str) -> isize {
+fn wait_for_distinct_aumid_windows() {
     let _com = ComApartment::new();
+    let ids = [
+        format!("Separately.vscode.{ALPHA}"),
+        format!("Separately.vscode.{BETA}"),
+    ];
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut seen: Vec<String> = vec![];
     while Instant::now() < deadline {
         let windows = visible_aumid_windows();
-        for (window, aumid) in &windows {
-            if aumid == expected {
-                return *window;
-            }
+        let matching_window = |expected: &str| {
+            windows
+                .iter()
+                .find(|(_, aumid)| aumid == expected)
+                .map(|(hwnd, _)| *hwnd)
+        };
+        if let (Some(alpha), Some(beta)) = (matching_window(&ids[0]), matching_window(&ids[1])) {
+            assert_ne!(alpha, 0, "EnumWindows returned an invalid HWND");
+            assert_ne!(beta, 0, "EnumWindows returned an invalid HWND");
+            assert_ne!(alpha, beta, "both profiles share a single HWND");
+            return;
         }
         seen = windows.into_iter().map(|(_, aumid)| aumid).collect();
         thread::sleep(Duration::from_millis(100));
     }
-    panic!(
-        "no live top-level window reports PKEY_AppUserModel_ID={expected}; visible AUMIDs: {seen:?}"
-    );
+    panic!("missing distinct visible top-level windows with {ids:?}; visible AUMIDs: {seen:?}");
 }
 
 #[test]
@@ -917,7 +926,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         &beta_log,
         LaunchOptions {
             sandbox: cfg!(target_os = "linux"),
-            stamp_windows: false,
+            stamp_windows: cfg!(target_os = "windows"),
             via_generated_wrapper: false,
         },
     );
@@ -933,10 +942,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     assert_ne!(read_lock_pid(base.path(), BETA), std::process::id());
 
     #[cfg(windows)]
-    {
-        let window = wait_for_aumid_window("Separately.vscode.alpha");
-        assert_ne!(window, 0, "EnumWindows returned an invalid HWND");
-    }
+    wait_for_distinct_aumid_windows();
     #[cfg(target_os = "linux")]
     let profile_logs: [(&str, &Path); 2] =
         [("alpha", alpha_log.as_path()), ("beta", beta_log.as_path())];
@@ -974,7 +980,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         &beta_restart_log,
         LaunchOptions {
             sandbox: cfg!(target_os = "linux"),
-            stamp_windows: false,
+            stamp_windows: cfg!(target_os = "windows"),
             via_generated_wrapper: false,
         },
     );
@@ -987,6 +993,13 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         read_lock_pid(base.path(), BETA),
         "profiles share one launcher PID after relaunch"
     );
+    #[cfg(windows)]
+    wait_for_distinct_aumid_windows();
+    #[cfg(target_os = "linux")]
+    wait_for_linux_window_classes(&[
+        ("alpha restart", alpha_restart_log.as_path()),
+        ("beta restart", beta_restart_log.as_path()),
+    ]);
     assert_profiles_isolated(base.path());
     alpha_restarted.stop();
     beta_restarted.stop();

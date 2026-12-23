@@ -303,6 +303,32 @@ fn dry_run_and_bwrap_construction() {
 }
 
 #[test]
+fn vscode_desktop_identity_matches_each_linux_launcher() {
+    let base = tmp("vscode-desktop-identity");
+    let vscode = find_recipe("vscode").unwrap();
+    let cursor = find_recipe("cursor").unwrap();
+    for profile in ["alpha", "beta"] {
+        let spec = build_command(&vscode, &base, profile, false, None).unwrap();
+        let identity = spec.env.iter().find(|(key, _)| key == "CHROME_DESKTOP");
+        if os_key() == "linux" {
+            let id = format!("separately-vscode-{profile}");
+            assert_eq!(
+                identity.map(|(_, value)| value.clone()),
+                Some(format!("{id}.desktop"))
+            );
+            let launcher = desktop_entry(&vscode, profile, &base.join("icon.svg"));
+            assert!(launcher
+                .lines()
+                .any(|line| line == format!("StartupWMClass={id}")));
+        } else {
+            assert!(identity.is_none());
+        }
+    }
+    let other = build_command(&cursor, &base, "alpha", false, None).unwrap();
+    assert!(other.env.iter().all(|(key, _)| key != "CHROME_DESKTOP"));
+}
+
+#[test]
 fn resolve_executable_missing_binary() {
     let base = tmp("resolve");
     let r = find_recipe("cursor").unwrap();
