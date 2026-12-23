@@ -567,6 +567,41 @@ fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, senti
 }
 
 #[cfg(target_os = "linux")]
+fn wm_class(value: &str) -> Option<&str> {
+    // xprop -notype returns the ICCCM pair (instance, class). The desktop
+    // entry's StartupWMClass is a claim about the second member, not a title.
+    let pair = value
+        .trim()
+        .strip_prefix("WM_CLASS = \"")?
+        .strip_suffix('"')?;
+    let (_, class) = pair.split_once("\", \"")?;
+    (!class.is_empty() && !class.contains('"')).then_some(class)
+}
+
+#[cfg(target_os = "linux")]
+fn x11_window_class(window: &str) -> Option<String> {
+    let output = Command::new("xprop")
+        .args(["-id", window, "-notype", "WM_CLASS"])
+        .output()
+        .expect("query X11 WM_CLASS using x11-utils");
+    if !output.status.success() {
+        return None;
+    }
+    wm_class(&String::from_utf8_lossy(&output.stdout)).map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reads_class_not_instance_and_rejects_missing_x11_properties() {
+    assert_eq!(
+        wm_class(r#"WM_CLASS = "wrong-instance", "separately-vscode-beta""#),
+        Some("separately-vscode-beta")
+    );
+    assert_eq!(wm_class("WM_CLASS: not found."), None);
+    assert_eq!(wm_class(r#"WM_CLASS = "only-instance""#), None);
+}
+
+#[cfg(target_os = "linux")]
 fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
     let pattern = format!("^{class_name}$");
     let output = Command::new("xdotool")
@@ -580,16 +615,8 @@ fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
         .lines()
         .filter_map(|window| {
             let id = window.parse().ok()?;
-            let class = Command::new("xdotool")
-                .args(["getwindowclassname", window])
-                .output()
-                .ok()?;
-            class.status.success().then(|| {
-                (
-                    id,
-                    String::from_utf8_lossy(&class.stdout).trim().to_string(),
-                )
-            })
+            let class = x11_window_class(window)?;
+            (class == class_name).then_some((id, class))
         })
         .collect()
 }
@@ -605,13 +632,7 @@ fn describe_linux_display(logs: &[(&str, &Path)]) -> String {
         .output()
     {
         for window in String::from_utf8_lossy(&output.stdout).lines() {
-            let class = Command::new("xdotool")
-                .args(["getwindowclassname", window])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .unwrap_or_else(|| "<no class>".to_string());
+            let class = x11_window_class(window).unwrap_or_else(|| "<no class>".to_string());
             *counts.entry(class).or_default() += 1;
         }
     }
