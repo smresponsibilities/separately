@@ -8,6 +8,7 @@ on:
       - "src/**"
       - "recipes/**"
       - "tests/e2e_real_app.rs"
+      - "scripts/ci/*vscode_macos.py"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
 
@@ -75,7 +76,7 @@ jobs:
             tar -xzf $archive -C $root
           } elseif ($env:RUNNER_OS -eq "macOS") {
             # Expand-Archive drops the symlinks and mode bits inside an .app
-            # bundle, which leaves Contents/MacOS/Electron missing. ditto is the
+            # bundle, including its declared executable. ditto is the
             # archive tool macOS bundles need.
             ditto -x -k $archive $root
           } else {
@@ -94,9 +95,11 @@ jobs:
               $exe = Get-ChildItem -Path $root -Filter "code" -File -Recurse | Select-Object -First 1
             }
             "macOS" {
-              $app = Get-ChildItem -Path $root -Directory -Filter "Visual Studio Code.app" -Recurse | Select-Object -First 1
-              if (-not $app) { throw "Portable archive did not contain Visual Studio Code.app" }
-              $exe = Get-Item (Join-Path $app.FullName "Contents/MacOS/Electron")
+              python3 -m unittest discover -s scripts/ci -p test_resolve_vscode_macos.py
+              if ($LASTEXITCODE -ne 0) { throw "Bundle resolver self-check failed" }
+              $declared = python3 scripts/ci/resolve_vscode_macos.py $root "${{ steps.vscode.outputs.version }}"
+              if ($LASTEXITCODE -ne 0) { throw "Cannot resolve declared VS Code executable" }
+              $exe = Get-Item -LiteralPath $declared
             }
           }
           if (-not $exe -or -not (Test-Path $exe.FullName)) {

@@ -10,7 +10,8 @@ detect:
   windows: [%LOCALAPPDATA%/Programs/Microsoft VS Code]
 executables:
   linux: [code]
-  macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
+  # Official 1.151.1 declares Code; older stable bundles used Electron.
+  macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Code, /Applications/Visual Studio Code.app/Contents/MacOS/Electron]
   windows: [Code.exe]
 args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions, --disable-gpu]
 env:
