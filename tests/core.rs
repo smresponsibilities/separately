@@ -571,3 +571,97 @@ fn doctor_is_read_only_and_reports_a_corrupt_store() {
     );
     assert!(corrupt_backups(&base).is_empty());
 }
+
+
+
+#[test]
+fn docs_generator_escapes_fields_and_is_deterministic() {
+    assert_eq!(
+        html_escape("<a href=\"x&y\">'z'</a>"),
+        "&lt;a href=&quot;x&amp;y&quot;&gt;&#39;z&#39;&lt;/a&gt;"
+    );
+    let mut r = fixture("docs-app");
+    r.name = "A&B <script>\"'</script>".into();
+    r.oauth_mode = OauthMode::CustomScheme;
+    r.oauth_scheme = "x\"://<y>&z".into();
+    r.shareable_paths = vec!["ext<1>".into(), "a b'c".into()];
+    r.caveats = vec!["<img src=x onerror=1>".into()];
+    r.detect.insert("linux".into(), vec!["/x".into()]);
+    r.executables.insert("linux".into(), vec!["x".into()]);
+    r.window_stamp = true;
+    let docs = generated_docs(&[r.clone()]);
+    let page = docs
+        .get("site/separately/apps/docs-app/index.html")
+        .unwrap();
+    assert!(page.contains("&lt;script&gt;"), "{page}");
+    assert!(page.contains("&amp;"), "{page}");
+    assert!(page.contains("&quot;"), "{page}");
+    assert!(page.contains("&#39;"), "{page}");
+    assert!(page.contains("&lt;img src=x onerror=1&gt;"), "{page}");
+    assert!(page.contains("&lt;1&gt;"), "{page}");
+    assert!(page.contains("window_stamp: true"), "{page}");
+    assert!(page.contains("separately add docs-app work"), "{page}");
+    assert!(
+        page.contains("separately link docs-app work --share &#39;a b&#39;\\&#39;&#39;c&#39;"),
+        "{page}"
+    );
+    let md = docs
+        .get("docs/generated/compatibility.md")
+        .unwrap();
+    assert!(md.contains("&lt;script&gt;"), "{md}");
+    assert!(md.contains("| A&amp;B"), "{md}");
+    assert!(!md.contains("<script>\"'</script>"), "{md}");
+
+    let other = fixture("docs-other");
+    let a = generated_docs(&[r.clone(), other.clone()]);
+    let b = generated_docs(&[other, r]);
+    assert_eq!(a, b, "generated docs are deterministic");
+    assert_eq!(
+        generated_docs(&builtin_recipes()),
+        generated_docs(&builtin_recipes())
+    );
+
+    let site = generated_docs(&builtin_recipes());
+    let sitemap = site.get("site/separately/sitemap.xml").unwrap();
+    for slug in [
+        "cursor",
+        "vscode",
+        "discord",
+        "claude-desktop",
+        "slack",
+        "telegram",
+        "microsoft-teams",
+    ] {
+        assert!(sitemap.contains(&format!("/separately/apps/{slug}/")));
+        assert!(site.contains_key(&format!("site/separately/apps/{slug}/index.html")));
+    }
+    let cursor = site
+        .get("site/separately/apps/cursor/index.html")
+        .unwrap();
+    assert!(cursor.contains("rel=\"canonical\""), "{cursor}");
+    assert!(cursor.contains("https://shivammahajan.com/separately/apps/cursor/"));
+    assert!(cursor.contains("separately link cursor work --share extensions"));
+    assert!(cursor.contains("separately link cursor work --share keybindings"));
+    assert!(cursor.contains("\"@type\":\"SoftwareApplication\""));
+    assert!(cursor.contains("Contents/_MASReceipt/receipt"));
+    let teams = site
+        .get("site/separately/apps/microsoft-teams/index.html")
+        .unwrap();
+    assert!(teams.contains("Microsoft Teams Multi-Account Support Status | Separately"));
+    assert!(!teams.contains("Run Two Microsoft Teams Accounts"));
+}
+
+#[test]
+fn docs_gen_writes_and_checks_lf_normalized_files() {
+    let dir = tmp("docs-gen");
+    assert_eq!(docs_gen(&dir, false).unwrap(), 11);
+    assert_eq!(docs_gen(&dir, true).unwrap(), 11);
+    let page = dir.join("site/separately/apps/cursor/index.html");
+    let crlf = std::fs::read_to_string(&page).unwrap().replace('\n', "\r\n");
+    std::fs::write(&page, crlf).unwrap();
+    assert_eq!(docs_gen(&dir, true).unwrap(), 11);
+    std::fs::write(&page, "stale\n").unwrap();
+    let err = docs_gen(&dir, true).unwrap_err();
+    assert_eq!(err.code(), 12);
+    assert!(matches!(err, Failure::InvalidInput { ref field, .. } if field == "docs"));
+}

@@ -51,3 +51,5 @@ jobs:
       - name: Test under a session bus
         if: runner.os == 'Linux'
         run: dbus-run-session -- cargo test --workspace --test linux
+      - name: Docs drift gate
+        run: cargo run --quiet -- docs-gen --check --out .
