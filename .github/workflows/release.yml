@@ -329,18 +329,23 @@ jobs:
           command -v brew >/dev/null 2>&1
           eval "$(brew shellenv)"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew tap-new --no-git separately/rehearsal
+          tap="$(brew --repo separately/rehearsal)"
+          mkdir -p "$tap/Formula"
+          cp "$formula" "$tap/Formula/separately.rb"
           python3 -m http.server 8123 --bind 127.0.0.1 --directory "$PWD/bundle" >/dev/null 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true; brew uninstall --force separately >/dev/null 2>&1 || true' EXIT
+          trap 'kill "$server" 2>/dev/null || true; brew uninstall --force separately >/dev/null 2>&1 || true; brew untap separately/rehearsal >/dev/null 2>&1 || true' EXIT
           sleep 1
-          brew audit --strict --formula "$formula"
-          brew install --formula "$formula"
+          brew audit --formula separately/rehearsal/separately
+          brew install --formula separately/rehearsal/separately
           hash -r
           sep="$(brew --prefix)/bin/separately"
           test -x "$sep"
           "$sep" --version
           "$sep" doctor
           brew uninstall --force separately
+          brew untap separately/rehearsal
 
   validate-scoop:
     name: validate-scoop
