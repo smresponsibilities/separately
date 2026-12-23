@@ -17,6 +17,14 @@ pub fn job_assign(_state: &JobState, _pid: u32) -> Result<(), Failure> {
 
 pub fn job_wait(_state: &JobState) {}
 
+pub fn watch_windows(
+    _state: &JobState,
+    _aumid: &str,
+    _icon: &Path,
+) -> Option<super::WindowWatch> {
+    None
+}
+
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor");
     exit(2)
 }
 
@@ -156,6 +156,13 @@ fn main() {
                 Ok(r) => r,
                 Err(f) => fail(f),
             };
+            #[cfg(not(target_os = "windows"))]
+            if flag(&args, "--stamp-windows") {
+                fail(Failure::EnvUnsupported {
+                    missing: "--stamp-windows needs the Windows shell APIs".into(),
+                    fix: "run without --stamp-windows on Linux and macOS".into(),
+                });
+            }
             let binary_path = value(&args, "--binary-path").map(PathBuf::from);
             if flag(&args, "--dry-run") {
                 done(print_plan(
@@ -230,6 +237,14 @@ fn main() {
                 match cmd.spawn() {
                     Ok(mut child) => {
                         let _ = job.assign(child.id());
+                        #[cfg(target_os = "windows")]
+                        let window_watch = if recipe.window_stamp || flag(&args, "--stamp-windows") {
+                            let aumid = format!("Separately.{}.{}", recipe.id, args[2]);
+                            let icon = profile_dir(&base, &recipe.id, &args[2]).join("icon.ico");
+                            job.watch_windows(&aumid, &icon)
+                        } else {
+                            None
+                        };
                         let _ = lock_profile(&base, &args[1], &args[2], std::process::id());
                         let code = match child.wait() {
                             Ok(s) => s.code().unwrap_or(1),
@@ -241,6 +256,10 @@ fn main() {
                                 })
                             }
                         };
+                        #[cfg(target_os = "windows")]
+                        if let Some(watch) = window_watch {
+                            watch.stop();
+                        }
                         job.wait_empty();
                         #[cfg(target_os = "linux")]
                         drop(dbus_proxy);

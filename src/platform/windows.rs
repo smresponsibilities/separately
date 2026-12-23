@@ -1,29 +1,40 @@
 use crate::{Failure, Recipe};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use windows::core::{Interface, GUID, HSTRING, PCWSTR, PROPVARIANT};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
-    KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
+    KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
-use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
+use windows::Win32::UI::Shell::PropertiesSystem::{
+    IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, EnumWindows, GetWindowThreadProcessId, LoadImageW, SendMessageTimeoutW, HICON,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, SMTO_ABORTIFHUNG, WM_SETICON,
+};
 
 const PKEY_APPUSERMODEL_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
@@ -115,8 +126,155 @@ pub fn job_wait(state: &JobState) {
         if !ok || info.ActiveProcesses == 0 {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// The PIDs currently assigned to the job (the child and its descendants).
+fn job_pids(job: HANDLE) -> Vec<u32> {
+    const CAP: usize = 256;
+    let mut buf = [0usize; 2 + CAP];
+    let mut len = 0u32;
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicProcessIdList,
+            buf.as_mut_ptr() as *mut c_void,
+            (std::mem::size_of::<usize>() * buf.len()) as u32,
+            Some(&mut len),
+        )
+    }
+    .is_ok();
+    if !ok {
+        return vec![];
+    }
+    unsafe {
+        let header = buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST;
+        let count = ((*header).NumberOfProcessIdsInList as usize).min(CAP);
+        let list = (buf.as_ptr() as *const u8).add(std::mem::offset_of!(
+            JOBOBJECT_BASIC_PROCESS_ID_LIST,
+            ProcessIdList
+        )) as *const usize;
+        std::slice::from_raw_parts(list, count)
+            .iter()
+            .map(|pid| *pid as u32)
+            .collect()
+    }
+}
+
+struct WatchCtx {
+    pids: Vec<u32>,
+    windows: Vec<isize>,
+}
+
+unsafe extern "system" fn collect_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut WatchCtx);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if ctx.pids.contains(&pid) {
+        ctx.windows.push(hwnd.0 as isize);
+    }
+    BOOL(1)
+}
+
+/// Stamps one top-level window with the profile's AUMID and icon. Both calls
+/// are bounded by a timeout so a hung app cannot stall the watcher.
+fn stamp_window(hwnd: HWND, aumid: &str, icon: Option<HANDLE>) {
+    if let Ok(store) = unsafe { SHGetPropertyStoreForWindow::<HWND, IPropertyStore>(hwnd) } {
+        let pv = PROPVARIANT::from(aumid);
+        unsafe {
+            let _ = store.SetValue(&PKEY_APPUSERMODEL_ID, &pv);
+            let _ = store.Commit();
+        }
+    }
+    if let Some(hicon) = icon {
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(hicon.0 as isize),
+                SMTO_ABORTIFHUNG,
+                100,
+                None,
+            );
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(hicon.0 as isize),
+                SMTO_ABORTIFHUNG,
+                100,
+                None,
+            );
+        }
+    }
+}
+
+fn watcher_loop(job_handle: isize, aumid: &str, icon: &Path, stop: &AtomicBool) {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let job = HANDLE(job_handle as *mut c_void);
+    let icon_path = HSTRING::from(icon.to_string_lossy().into_owned());
+    let icon = unsafe {
+        LoadImageW(
+            HINSTANCE::default(),
+            PCWSTR(icon_path.as_ptr()),
+            IMAGE_ICON,
+            32,
+            32,
+            LR_LOADFROMFILE,
+        )
+    }
+    .ok();
+    let mut stamped: HashSet<isize> = HashSet::new();
+    while !stop.load(Ordering::Relaxed) {
+        let pids = job_pids(job);
+        if !pids.is_empty() {
+            let mut ctx = WatchCtx {
+                pids,
+                windows: vec![],
+            };
+            let ctx_ptr = &mut ctx as *mut WatchCtx as isize;
+            unsafe {
+                let _ = EnumWindows(Some(collect_windows), LPARAM(ctx_ptr));
+            }
+            for raw in ctx.windows {
+                if !stamped.insert(raw) {
+                    continue;
+                }
+                stamp_window(HWND(raw as *mut c_void), aumid, icon);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Some(h) = icon {
+        unsafe {
+            let _ = DestroyIcon(HICON(h.0));
+        }
+    }
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+/// Starts the in-process window stamper: it polls the job's process list,
+/// matches top-level windows by owning PID, and stamps the AUMID and icon.
+pub fn watch_windows(state: &JobState, aumid: &str, icon: &Path) -> Option<super::WindowWatch> {
+    let job_handle = state.handle;
+    let aumid = aumid.to_string();
+    let icon = icon.to_path_buf();
+    let flag = Arc::new(AtomicBool::new(false));
+    let thread_flag = Arc::clone(&flag);
+    let join = std::thread::Builder::new()
+        .name("separately-window-stamp".into())
+        .spawn(move || watcher_loop(job_handle, &aumid, &icon, &thread_flag))
+        .ok()?;
+    Some(super::WindowWatch {
+        flag,
+        join: Some(join),
+    })
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -547,11 +705,12 @@ pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Fa
             &mut key,
             None,
         )
+        .ok()
         .map_err(|e| Failure::PartialSetupRolledBack {
             step: "aumid".into(),
             source: e.to_string(),
         })?;
-        let mut set = |value: &str, data: &str| -> Result<(), String> {
+        let set = |value: &str, data: &str| -> Result<(), String> {
             let v = HSTRING::from(value);
             let d = HSTRING::from(data);
             let bytes: Vec<u8> = d
@@ -560,14 +719,9 @@ pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Fa
                 .flat_map(|c| c.to_le_bytes())
                 .chain([0u8, 0u8])
                 .collect();
-            RegSetValueExW(
-                key,
-                PCWSTR(v.as_ptr()),
-                0,
-                REG_VALUE_TYPE(1),
-                Some(&bytes),
-            )
-            .map_err(|e| format!("SetValue({value}): {e}"))
+            unsafe { RegSetValueExW(key, PCWSTR(v.as_ptr()), 0, REG_SZ, Some(bytes.as_slice())) }
+                .ok()
+                .map_err(|e| format!("SetValue({value}): {e}"))
         };
         let icon_s = icon.to_string_lossy().into_owned();
         let res = set("DisplayName", &display).and_then(|_| set("IconUri", &icon_s));

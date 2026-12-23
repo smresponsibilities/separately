@@ -9,7 +9,7 @@ mod badge;
 mod platform;
 
 pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
-pub use platform::{preflight_sandbox, Job};
+pub use platform::{preflight_sandbox, Job, WindowWatch};
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
@@ -205,6 +205,7 @@ pub struct Recipe {
     pub sensitive_paths: Vec<String>,
     pub shareable_paths: Vec<String>,
     pub caveats: Vec<String>,
+    pub window_stamp: bool,
 }
 
 fn unquote(s: &str) -> String {
@@ -250,6 +251,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         sensitive_paths: vec![],
         shareable_paths: vec![],
         caveats: vec![],
+        window_stamp: false,
     };
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
     let mut section = "";
@@ -390,6 +392,19 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             "sensitive_paths" => r.sensitive_paths = inline_list(v),
             "oauth_scheme" => r.oauth_scheme = unquote(v),
             "caveats" => r.caveats = inline_list(v),
+            "window_stamp" => {
+                r.window_stamp = match unquote(v).as_str() {
+                    "true" => true,
+                    "false" => false,
+                    other => {
+                        return Err(invalid(
+                            "window_stamp",
+                            line_no,
+                            format!("window_stamp must be true or false, got '{other}'"),
+                        ));
+                    }
+                };
+            }
             "detect" | "executables" | "env" => {}
             other => return Err(invalid(other, line_no, "unknown key")),
         }
@@ -1359,6 +1374,7 @@ pub fn resolve_executable(
 ) -> Result<PathBuf, Failure> {
     if let Some(p) = override_path {
         if p.is_file() {
+            platform::check_supported(p)?;
             return Ok(p.to_path_buf());
         }
         return Err(Failure::BinaryNotFound {
@@ -1707,8 +1723,16 @@ pub fn plan_json(
         .iter()
         .map(|(k, v)| format!("[\"{}\",\"{}\"]", json_escape(k), json_escape(v)))
         .collect();
+    #[cfg(target_os = "macos")]
+    let wrapper = {
+        let dir = profile_dir(base, &recipe.id, profile);
+        let path = platform::launcher_path(&dir, recipe, profile);
+        format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy()))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let wrapper = String::new();
     Ok(format!(
-        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
+        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"{}}}\n",
         json_escape(&recipe.id),
         args.join(","),
         json_escape(&binary),
@@ -1718,6 +1742,7 @@ pub fn plan_json(
         json_escape(&oauth_guidance(recipe)),
         oauth,
         json_escape(profile),
+        wrapper,
     ))
 }
 

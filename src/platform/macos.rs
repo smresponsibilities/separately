@@ -15,6 +15,14 @@ pub fn job_assign(_state: &JobState, _pid: u32) -> Result<(), Failure> {
 
 pub fn job_wait(_state: &JobState) {}
 
+pub fn watch_windows(
+    _state: &JobState,
+    _aumid: &str,
+    _icon: &Path,
+) -> Option<super::WindowWatch> {
+    None
+}
+
 fn leaf(exe: &str) -> String {
     Path::new(exe)
         .file_name()
@@ -39,6 +47,15 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
         .unwrap_or_default();
     for pattern in recipe.detect.get("macos").into_iter().flatten() {
         let base = PathBuf::from(pattern);
+        if base.extension().map(|e| e == "app").unwrap_or(false) {
+            for exe in &exes {
+                let candidate = base.join("Contents").join("MacOS").join(leaf(exe));
+                if let Some(hit) = probe(candidate) {
+                    return (Some(hit), checked);
+                }
+            }
+            continue;
+        }
         if base.extension().is_some() {
             if let Some(hit) = probe(base) {
                 return (Some(hit), checked);
@@ -145,10 +162,14 @@ pub fn write_launcher(
     fs::create_dir_all(contents.join("Resources"))?;
     fs::write(contents.join("Info.plist"), plist(recipe, profile))?;
     let launcher = contents.join("MacOS").join("launcher");
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "separately".to_string());
     fs::write(
         &launcher,
         format!(
-            "#!/bin/sh\nexec separately run {} {}\n",
+            "#!/bin/sh\nexec {} run {} {}\n",
+            sh_quote(&exe),
             sh_quote(&recipe.id),
             sh_quote(profile)
         ),
@@ -185,7 +206,7 @@ pub fn doctor_checks(lines: &mut Vec<String>) -> bool {
         lines.push("ok   bundles: /Applications is present".to_string());
     } else {
         lines.push(
-            "warn bundles: /Applications is not readable; wrapper apps live in the profile directory"
+            "warn bundles: /Applications is not readable; wrapper apps live in ~/Applications/Separately"
                 .to_string(),
         );
     }

@@ -45,6 +45,7 @@ fn fixture(id: &str) -> Recipe {
         sensitive_paths: vec![],
         shareable_paths: vec![],
         caveats: vec![],
+        window_stamp: false,
     }
 }
 
@@ -85,6 +86,17 @@ fn recipes_parse_and_statuses() {
 #[test]
 fn invalid_recipe_names_field_and_line() {
     assert!(parse_recipe(&valid_text()).is_ok());
+    assert!(!parse_recipe(&valid_text()).unwrap().window_stamp);
+    let stamped =
+        parse_recipe(&valid_text().replace("id: x\n", "id: x\nwindow_stamp: true\n")).unwrap();
+    assert!(stamped.window_stamp);
+    let bad_stamp =
+        parse_recipe(&valid_text().replace("id: x\n", "id: x\nwindow_stamp: maybe\n"))
+            .unwrap_err();
+    assert!(matches!(
+        bad_stamp,
+        Failure::InvalidInput { ref field, line: 3, .. } if field == "window_stamp"
+    ));
 
     let bad_schema = parse_recipe(&valid_text().replace("schema: 1", "schema: 2")).unwrap_err();
     assert_eq!(bad_schema.code(), 12);
@@ -382,8 +394,24 @@ fn plan_json_is_a_golden_snapshot() {
     let sep = std::path::MAIN_SEPARATOR.to_string();
     let esc = sep.replace('\\', "\\\\");
     let dir = format!("golden{esc}profiles{esc}fixture{esc}work{esc}data");
+    #[cfg(target_os = "macos")]
+    let wrapper = {
+        let apps = std::env::var_os("SEPARATELY_APPS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                    .join("Applications")
+                    .join("Separately")
+            });
+        format!(
+            ",\"wrapper\":\"{}\"",
+            apps.join("Fixture (work).app").display()
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let wrapper = String::new();
     let expected = format!(
-        "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\",\"--class=separately-fixture-work\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_guidance\":\"none\",\"oauth_mode\":\"none\",\"profile\":\"work\"}}\n"
+        "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\",\"--class=separately-fixture-work\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_guidance\":\"none\",\"oauth_mode\":\"none\",\"profile\":\"work\"{wrapper}}}\n"
     );
     assert_eq!(json, expected);
     let again = plan_json(&recipe, &base, "work", false, None).unwrap();
@@ -427,7 +455,8 @@ fn bundled_recipes_conform_to_the_exported_schema() {
             "schema",
             "sensitive_paths",
             "shareable_paths",
-            "status"
+            "status",
+            "window_stamp"
         ]
     );
     assert_eq!(facts.status, vec!["untested", "tested", "unsupported"]);
