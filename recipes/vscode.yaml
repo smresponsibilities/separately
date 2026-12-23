@@ -12,8 +12,13 @@ executables:
   linux: [code]
   macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
   windows: [Code.exe]
-args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions]
+args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions, --disable-gpu]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable_paths: [extensions, snippets]
+shareable_paths: [extensions, snippets, User/settings.json]
 caveats: [Not yet tested on a real install]
+
+verification:
+  tier: untested
+  verified_os: []
+  last_verified: null

@@ -15,6 +15,12 @@
 <h1>Run two VS Code accounts</h1>
 <p>Separately launches the same copy of VS Code with a separate data directory, login session and taskbar or dock identity. Recipe status: <strong>untested</strong>.</p>
 <p>Declared OS support: <strong>Linux, macOS, Windows</strong>.</p>
+<h2>Verification</h2>
+<ul>
+<li><strong>Verification Tier:</strong> <code>untested</code></li>
+<li><strong>Verified OS:</strong> —</li>
+<li><strong>Last Verified:</strong> —</li>
+</ul>
 <h2>Isolation by OS</h2>
 <table>
 <thead><tr><th>OS</th><th>Isolation</th></tr></thead>
@@ -30,6 +36,7 @@
 <ul>
 <li><code>extensions</code></li>
 <li><code>snippets</code></li>
+<li><code>User/settings.json</code></li>
 </ul>
 <p>Use <code>separately link</code> to share these paths between profiles; auth and session paths such as cookies, storage and keychains are refused with exit 21 unless you pass <code>--unsafe-allow-auth</code>.</p>
 <h2>Commands</h2>
@@ -37,6 +44,7 @@
 separately run vscode work
 separately link vscode work --share extensions
 separately link vscode work --share snippets
+separately link vscode work --share User/settings.json
 separately diff vscode work
 separately remove vscode work --purge
 </code></pre>

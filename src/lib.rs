@@ -191,6 +191,42 @@ pub enum OauthMode {
     CustomScheme,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum VerificationTier {
+    Untested,
+    CiCanary,
+    CiRealApp,
+    PhysicalVerified,
+}
+
+impl VerificationTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            VerificationTier::Untested => "untested",
+            VerificationTier::CiCanary => "ci_canary",
+            VerificationTier::CiRealApp => "ci_real_app",
+            VerificationTier::PhysicalVerified => "physical_verified",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verification {
+    pub tier: VerificationTier,
+    pub verified_os: Vec<String>,
+    pub last_verified: Option<String>,
+}
+
+impl Default for Verification {
+    fn default() -> Self {
+        Self {
+            tier: VerificationTier::Untested,
+            verified_os: vec![],
+            last_verified: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Recipe {
     pub schema: u32,
@@ -198,6 +234,7 @@ pub struct Recipe {
     pub name: String,
     pub status: Status,
     pub oauth_mode: OauthMode,
+    pub verification: Verification,
     pub oauth_scheme: String,
     pub reason: String,
     pub detect: BTreeMap<String, Vec<String>>,
@@ -234,8 +271,21 @@ fn has_shell_meta(s: &str) -> bool {
     })
 }
 
+fn valid_verification_month(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 7
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || bytes[4] != b'-'
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
+    (1..=12).contains(&month)
+}
+
 /// Parses the documented recipe YAML subset (schema v1): scalar keys,
-/// inline lists, and indented maps under executables/env. Every rejection
+/// inline lists, and indented maps under executables/env/verification. Every rejection
 /// names the field and the line it came from.
 pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
     let mut r = Recipe {
@@ -244,6 +294,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         name: String::new(),
         status: Status::Untested,
         oauth_mode: OauthMode::None,
+        verification: Verification::default(),
         oauth_scheme: String::new(),
         reason: String::new(),
         detect: BTreeMap::new(),
@@ -256,6 +307,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         window_stamp: false,
     };
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    let mut verification_at: BTreeMap<String, usize> = BTreeMap::new();
     let mut section = "";
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -314,6 +366,81 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                     return Err(invalid("env", line_no, format!("duplicate env '{key}'")));
                 }
                 r.env.insert(key.to_string(), unquote(v));
+            } else if section == "verification" {
+                let (k, v) = line.split_once(':').ok_or_else(|| {
+                    invalid(
+                        "verification",
+                        line_no,
+                        format!("expected 'field: value', got '{line}'"),
+                    )
+                })?;
+                let field = k.trim();
+                if verification_at.insert(field.to_string(), line_no).is_some() {
+                    return Err(invalid(
+                        format!("verification.{field}"),
+                        line_no,
+                        "duplicate verification field",
+                    ));
+                }
+                match field {
+                    "tier" => {
+                        r.verification.tier = match unquote(v).as_str() {
+                            "untested" => VerificationTier::Untested,
+                            "ci_canary" => VerificationTier::CiCanary,
+                            "ci_real_app" => VerificationTier::CiRealApp,
+                            "physical_verified" => VerificationTier::PhysicalVerified,
+                            other => {
+                                return Err(invalid(
+                                    "verification.tier",
+                                    line_no,
+                                    format!("unknown tier '{other}'"),
+                                ));
+                            }
+                        };
+                    }
+                    "verified_os" => {
+                        let oses = inline_list(v);
+                        let mut seen = BTreeMap::new();
+                        for os in &oses {
+                            if !matches!(os.as_str(), "windows" | "linux" | "macos") {
+                                return Err(invalid(
+                                    "verification.verified_os",
+                                    line_no,
+                                    format!("unknown OS '{os}' (windows, linux or macos)"),
+                                ));
+                            }
+                            if seen.insert(os, ()).is_some() {
+                                return Err(invalid(
+                                    "verification.verified_os",
+                                    line_no,
+                                    format!("duplicate OS '{os}'"),
+                                ));
+                            }
+                        }
+                        r.verification.verified_os = oses;
+                    }
+                    "last_verified" => {
+                        let value = unquote(v);
+                        if v.trim() == "null" {
+                            r.verification.last_verified = None;
+                        } else if valid_verification_month(&value) {
+                            r.verification.last_verified = Some(value);
+                        } else {
+                            return Err(invalid(
+                                "verification.last_verified",
+                                line_no,
+                                "must be null or a YYYY-MM month",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(invalid(
+                            format!("verification.{other}"),
+                            line_no,
+                            "unknown verification field",
+                        ));
+                    }
+                }
             } else {
                 return Err(invalid(
                     "line",
@@ -338,6 +465,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             "executables" => "executables",
             "detect" => "detect",
             "env" => "env",
+            "verification" => "verification",
             _ => "",
         };
         match key {
@@ -407,6 +535,14 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                     }
                 };
             }
+            "verification" if v.trim().is_empty() => {}
+            "verification" => {
+                return Err(invalid(
+                    "verification",
+                    line_no,
+                    "verification must be an indented object",
+                ));
+            }
             "detect" | "executables" | "env" => {}
             other => return Err(invalid(other, line_no, "unknown key")),
         }
@@ -455,6 +591,41 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             0,
             "missing required field (none, loopback or custom-scheme)",
         ));
+    }
+    if !at.contains_key("verification") {
+        return Err(invalid("verification", 0, "missing required verification block"));
+    }
+    for field in ["tier", "verified_os", "last_verified"] {
+        if !verification_at.contains_key(field) {
+            return Err(invalid(
+                format!("verification.{field}"),
+                at.get("verification").copied().unwrap_or(0),
+                "missing required verification field",
+            ));
+        }
+    }
+    match &r.verification.tier {
+        VerificationTier::Untested
+            if !r.verification.verified_os.is_empty() || r.verification.last_verified.is_some() =>
+        {
+            return Err(invalid(
+                "verification",
+                at.get("verification").copied().unwrap_or(0),
+                "untested requires verified_os: [] and last_verified: null",
+            ));
+        }
+        VerificationTier::CiCanary
+        | VerificationTier::CiRealApp
+        | VerificationTier::PhysicalVerified
+            if r.verification.verified_os.is_empty() || r.verification.last_verified.is_none() =>
+        {
+            return Err(invalid(
+                "verification",
+                at.get("verification").copied().unwrap_or(0),
+                "verified tiers require at least one verified OS and a YYYY-MM last_verified",
+            ));
+        }
+        _ => {}
     }
     if r.status == Status::Unsupported && r.reason.is_empty() {
         return Err(invalid(
@@ -1573,10 +1744,13 @@ pub struct SchemaFacts {
     pub properties: Vec<String>,
     pub status: Vec<String>,
     pub oauth_mode: Vec<String>,
+    pub verification_required: Vec<String>,
+    pub verification_tier: Vec<String>,
+    pub verification_os: Vec<String>,
 }
 
 /// Extracts the parts of recipe-v1.schema.json that the Rust validator
-/// enforces: the required keys, the closed key set and the two enums.
+/// enforces: required keys, closed key sets, and their enums.
 pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
     let value = parse_json_text(text).map_err(|why| invalid("schema-file", 0, why))?;
     let Json::Obj(m) = value else {
@@ -1599,17 +1773,40 @@ pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
         Some(Json::Obj(p)) => p,
         _ => return Err(invalid("schema-file", 0, "expected a properties object")),
     };
-    let enum_of = |name: &str| -> Vec<String> {
-        match props.get(name) {
+    let enum_of = |properties: &BTreeMap<String, Json>, name: &str| -> Vec<String> {
+        match properties.get(name) {
             Some(Json::Obj(prop)) => prop.get("enum").map(list).unwrap_or_default(),
             _ => vec![],
         }
     };
+    let verification = match props.get("verification") {
+        Some(Json::Obj(v)) => v,
+        _ => return Err(invalid("schema-file", 0, "expected verification object")),
+    };
+    let verification_required = verification
+        .get("required")
+        .map(list)
+        .unwrap_or_default();
+    let verification_props = match verification.get("properties") {
+        Some(Json::Obj(p)) => p,
+        _ => return Err(invalid("schema-file", 0, "expected verification properties object")),
+    };
+    let verification_tier = enum_of(verification_props, "tier");
+    let verification_os = match verification_props.get("verified_os") {
+        Some(Json::Obj(os)) => match os.get("items") {
+            Some(Json::Obj(item)) => item.get("enum").map(list).unwrap_or_default(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
     Ok(SchemaFacts {
         required,
         properties: props.keys().cloned().collect(),
-        status: enum_of("status"),
-        oauth_mode: enum_of("oauth_mode"),
+        status: enum_of(props, "status"),
+        oauth_mode: enum_of(props, "oauth_mode"),
+        verification_required,
+        verification_tier,
+        verification_os,
     })
 }
 

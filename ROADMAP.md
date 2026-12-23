@@ -33,10 +33,10 @@ Ship a deterministic planner that validates recipes and prints exact launch plan
 | ID | Scope | Acceptance |
 | --- | --- | --- |
 | **SEP-001** | Workspace scaffold (`core`, `recipes`, `platform`, `cli`) + CI (`fmt`, `clippy -D warnings`, `test` on Win/Linux/macOS) | Green matrix on `windows-latest`, `ubuntu-latest`, `macos-latest`; release binary under 10 MB |
-| **SEP-002** | `recipe-v1` schema (YAML/JSON): `id`, `os`, `detect`, `isolation_mode`, `flags`, `env`, `shareable_paths`, `oauth_mode`, `status`, `limitations` | Invalid recipe fails with the exact field path and line; `recipe-v1.schema.json` exported for PR checks |
+| **SEP-002** | `recipe-v1` schema (YAML/JSON) with recipe identity, launch fields, support status, and required four-tier `verification` evidence (`untested`, `ci_canary`, `ci_real_app`, `physical_verified`) | Invalid recipe fails with the exact field path and line; `verification` requires valid OS/date metadata, with empty OSes and null date only for `untested`; CI never promotes to `physical_verified`; JSON Schema is exported for PR checks |
 | **SEP-003** | Deterministic profile store (`profiles.json`, atomic write via temp file + rename, lockfile for concurrent runs) | Corrupt JSON triggers backup + structured error instead of overwrite; concurrent CLI runs serialize |
 | **SEP-004** | Profile lifecycle CLI (`add`, `list`, `doctor`, `plan --dry-run`, `remove --purge`) | `--dry-run` emits a deterministic launch spec: binary path, args, env, mounts, shortcut target |
-| **SEP-005** | Six verified seed recipes (`cursor`, `vscode`, `claude-desktop`, `discord`, `slack`, `telegram`) + one explicit `unsupported` (`ms-teams`) | `separately add ms-teams work` refuses with reason and exit code `20` |
+| **SEP-005** | Six supported seed recipes (`cursor`, `vscode`, `claude-desktop`, `discord`, `slack`, `telegram`) with explicit verification tiers + one explicit `unsupported` (`ms-teams`) | Every recipe's verification claim is backed by its listed CI or physical evidence; `separately add ms-teams work` refuses with reason and exit code `20` |
 
 ## Milestone 1 — Windows native isolation and taskbar identity (`v0.1.0`)
 
@@ -90,9 +90,20 @@ Enforced by the maintainer, written down so the decision is not relitigated.
   - **Pass:** external PRs or issues asking for specific recipes, or reporting taskbar/Wayland edge cases → proceed to M3 and M4.
   - **Fail/pivot:** users only care about Cursor, Claude, and VS Code and ignore generic cloning → narrow the product and docs to multi-account AI/dev workspace profiles, where config sync is the killer feature, instead of maintaining 50 fragile consumer chat recipes.
 
+## Recipe verification tiers
+
+Every `recipe-v1` recipe has a required `verification` block with one of these exact tiers:
+
+- `untested`: no verification evidence; `verified_os: []` and `last_verified: null`.
+- `ci_canary`: the canary integration checks pass in CI on each OS listed in `verified_os`.
+- `ci_real_app`: the official real-app E2E suite passes in CI on each OS listed in `verified_os`.
+- `physical_verified`: the physical-machine checklist passes and its evidence is recorded in `docs/verification/`.
+
+`last_verified` is `YYYY-MM` for verified tiers. Exact third-party app versions belong in verification evidence logs, never in `recipes/*.yaml`. CI may promote recipes to `ci_canary` or `ci_real_app`; CI never promotes a recipe to `physical_verified`.
+
 ## Release gate
 
-A release tag requires all four layers green: unit/schema, canary app, OS artifacts, and the physical machine matrix. See [docs/testing.md](docs/testing.md).
+A release tag requires the CI/schema, canary, real-app E2E, OS artifact, and physical machine checks to pass, with physical evidence recorded. See [docs/testing.md](docs/testing.md) and [docs/release-checklist.md](docs/release-checklist.md).
 
 ## Current state against this plan
 
@@ -105,7 +116,7 @@ Milestone 0 (`v0.0.1`) is closed: SEP-001 through SEP-005 are implemented and co
 | Profile store (SEP-003) | `profiles.json` written by temp file + rename, with a `store.lock` taken only via `create_new`; corrupt JSON is moved to `profiles.json.corrupt.<epoch>.bak` and reported |
 | Transactions (SEP-003/004) | `add` stages in a hidden directory and commits by rename; failures roll back with exit `31` |
 | Purge blast radius | `remove --purge` canonicalizes both target and root, has no override (exit `21` outside the root; links are unlinked, never followed), and refuses while the profile `lock` has live PIDs (exit `30`) |
-| Recipe verification (SEP-002/005) | 7 recipes validated strictly (field + line errors; required `status`, `oauth_mode`, `detect`): `cursor`, `vscode`, `discord`, `claude-desktop`, `slack`, `telegram` `untested`; `microsoft-teams` `unsupported` (exit `20`). `schemas/recipe-v1.schema.json` exported and pinned by a conformance test |
+| Recipe verification (SEP-002/005) | 7 recipes validated strictly (field + line errors; required `status`, `oauth_mode`, `detect`, and `verification`): all bundled recipes start `untested` with empty OS evidence/null date; the VS Code real-app suite may promote only after all three CI OS jobs pass. Four evidence tiers and the CI-never-promotes-physical rule are pinned by schema/parser tests; `schemas/recipe-v1.schema.json` is exported |
 | Doctor and JSON plan (SEP-004) | `separately doctor` reports store, recipes and platform prerequisites (exit 0 / 11 / 12 / 13); `plan <app> <profile> [--json]` and `run --dry-run --json` emit one deterministic JSON line, pinned by a golden test |
 | Canary harness (Layer 2) | `canary-app` fixture (single-instance `lock`, `token.txt`, `settings.json` echo) driven by `tests/canary.rs`: same-dir collision, two concurrent profiles with distinct PIDs, purge refused (`30`) while running, purge leaves the other profile intact |
 | Binary resolution (SEP-010) | Windows: `--binary-path` -> App Paths / Uninstall registry -> `detect`/`executables` under `%LOCALAPPDATA%`/`%ProgramFiles%` (highest Squirrel `app-*` first) -> MSIX `InstallLocation` -> `PATH`; other OSes: candidates + `PATH`; a miss exits `10` listing the checked paths |

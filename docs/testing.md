@@ -4,7 +4,7 @@ Proprietary apps (Discord, Claude, Cursor) cannot be bundled or logged into insi
 
 ## Layer 1 — Unit and schema tests (offline, every commit)
 
-- **Recipe conformance.** Every bundled recipe validates against `schemas/recipe-v1.schema.json`; a test parses the schema and pins its required keys, closed key set and enums to the Rust validator, and every recipe's `status`/`oauth_mode` must exist in those enums. The parser itself enforces unique `id`, slug ids, known OSes, no unescaped shell metacharacters in `args`, and mandatory `status`, `oauth_mode` and `detect`.
+- **Recipe conformance.** Every bundled recipe validates against `schemas/recipe-v1.schema.json`; tests pin required keys, closed key sets, status/OAuth enums, and four-tier verification metadata to the Rust validator. The parser enforces unique `id`, slug ids, known OSes, no unescaped shell metacharacters in `args`, and consistent `verification` fields. Recipe tiers are `untested`, `ci_canary`, `ci_real_app`, and `physical_verified`; CI never promotes a recipe to `physical_verified`.
 - **Golden command snapshots.** `plan_json` is pinned to one golden JSON line (keys sorted: `app`, `args`, `binary`, `data_dir`, `env`, `isolation_mode`, `oauth_mode`, `profile`), and the CLI must emit the same bytes for `plan` and `run --dry-run --json`. Argument order is part of the contract: `bubblewrap` binds in sequence, so a reordered bind is a behaviour change and must fail.
 - **Icon determinism.** Hash generated `.ico`/`.png` output from a fixed synthetic PNG fixture, so Windows, Linux, and macOS runners produce the same bytes.
 - **Denylist tests.** `separately link` rejects path traversal (`../Cookies`), symlink escapes, and auth/cookie files on every OS path separator.
@@ -25,15 +25,16 @@ Scenarios asserted in CI (`tests/canary.rs`):
 | 3 | `separately remove cursor p1 --purge` while `p1` runs | Refused with exit `30` (`PROFILE_LOCKED`) |
 | 4 | `separately remove cursor p1 --purge` after `p1` exits | `p1` data dir gone, `p2` and its `token.txt` untouched |
 
-## Layer 3 — OS artifact and sandbox verification (headless CI)
+## Layer 3 — OS artifact and real-app verification (headless CI)
 
 - **`windows-latest`** — parse generated `.lnk` files through Shell COM (`IPropertyStore`) and assert `PKEY_AppUserModel_ID` and `RelaunchCommand` match the profile; assert `HKCU\Software\Classes\AppUserModelId\` is cleaned on `--purge`.
-- **`ubuntu-latest`** — run `desktop-file-validate` on generated `.desktop` files; launch the canary under real `bwrap` with `xvfb-run` and assert `$REAL_HOME/.ssh` and `$REAL_HOME/.config/secret` return `ENOENT`.
+- **`ubuntu-latest`** — run `desktop-file-validate` on generated `.desktop` files; launch the canary under real `bwrap` and assert a host-side sentinel returns `ENOENT` while profile data remains readable.
 - **`macos-latest`** — `plutil -lint` every generated wrapper `Info.plist` and assert unique `CFBundleIdentifier` values.
+- **Real VS Code E2E (`.github/workflows/e2e.yml`)** — run the official portable build on Windows, Linux, and macOS through `separately`; prove two live app processes use independent persisted profiles, exercise share/link/diff behavior, verify each OS's launcher identity artifact, confirm Linux bubblewrap hides a host sentinel, and verify purge cleanup. It may promote VS Code to `ci_real_app` only after all three OS jobs pass. Exact app versions belong in verification evidence, never in recipe YAML.
 
 ## Layer 4 — Physical machine acceptance matrix (pre-release tag gate)
 
-CI proves isolation mechanics, not desktop UX. Ten minutes, real Windows 11 and a Wayland Linux machine, against VS Code, Discord, and Claude Desktop:
+CI real-app E2E proves automated launch and isolation mechanics, not physical desktop UX. Ten minutes, real Windows 11 and a Wayland Linux machine, against VS Code, Discord, and Claude Desktop:
 
 1. Pin Profile 1 and Profile 2 to the taskbar/dock, close both, reopen from the pinned icons — they must stay separate and open the right accounts.
 2. Start an OAuth login in Profile 2 while Profile 1 runs — the warning or flow must match the documented caveat.

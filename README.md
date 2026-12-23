@@ -14,7 +14,7 @@ Play/project page: https://shivammahajan.com/separately/
 | macOS | Wrapper `.app` bundle with distinct bundle id | Experimental / untested |
 | Windows | `.bat` launcher script | Experimental — distinct taskbar AppUserModelID separation is planned, not yet verified |
 
-Recipes shipped: cursor, vs-code, discord, claude-desktop — all `untested`. microsoft-teams is `unsupported` (single-instance lock; use its built-in account switcher) and is refused with a reason. No recipe is claimed tested yet.
+Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. All begin at `untested`; VS Code may advance to `ci_real_app` only after its official portable-app E2E passes on Windows, Linux, and macOS. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
 
 ## Install from source
 
@@ -40,7 +40,7 @@ Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\sep
 
 ## Recipe format (schema v1)
 
-See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, `shareable` config paths, `caveats`. Unsupported recipes must give a `reason` and are refused.
+See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), required `verification` metadata, executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, shareable config paths, and caveats. Verification tiers are `untested` (no evidence), `ci_canary` (canary integration passed in CI), `ci_real_app` (real-app E2E passed in CI), and `physical_verified` (physical-machine checklist passed with evidence); CI never promotes to `physical_verified`. `verified_os` lists evidence OSes and `last_verified` is `YYYY-MM` (both empty/null for `untested`). Unsupported recipes must give a `reason` and are refused.
 
 ## Plan
 

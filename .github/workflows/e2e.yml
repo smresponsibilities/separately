@@ -1,0 +1,120 @@
+name: Real-app E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "src/**"
+      - "recipes/**"
+      - "tests/e2e_real_app.rs"
+      - ".github/workflows/e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  vscode-real-app:
+    name: VS Code real-app E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve current stable VS Code build
+        id: vscode
+        shell: pwsh
+        run: |
+          $versions = Invoke-RestMethod -Uri "https://update.code.visualstudio.com/api/releases/stable"
+          $version = [string]($versions | Select-Object -First 1)
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "VS Code stable version endpoint returned no version" }
+          switch ($env:RUNNER_OS) {
+            "Windows" { $platform = "win32-x64-archive" }
+            "Linux" { $platform = "linux-x64" }
+            "macOS" {
+              if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) {
+                $platform = "darwin-arm64"
+              } else {
+                $platform = "darwin"
+              }
+            }
+            default { throw "Unsupported runner OS: $env:RUNNER_OS" }
+          }
+          $root = Join-Path $env:RUNNER_TEMP "separately-e2e-vscode"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "platform=$platform" >> $env:GITHUB_OUTPUT
+          "root=$root" >> $env:GITHUB_OUTPUT
+          Write-Host "Using official VS Code stable $version ($platform)"
+
+      - uses: actions/cache@v4
+        id: vscode-cache
+        with:
+          path: ${{ steps.vscode.outputs.root }}
+          key: vscode-${{ runner.os }}-${{ steps.vscode.outputs.platform }}-${{ steps.vscode.outputs.version }}
+
+      - name: Download official portable VS Code
+        if: steps.vscode-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $root = "${{ steps.vscode.outputs.root }}"
+          $archive = Join-Path $env:RUNNER_TEMP "vscode-${{ steps.vscode.outputs.version }}.zip"
+          $url = "https://update.code.visualstudio.com/${{ steps.vscode.outputs.version }}/${{ steps.vscode.outputs.platform }}/stable"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          if ($env:RUNNER_OS -eq "Linux") {
+            tar -xzf $archive -C $root
+          } else {
+            Expand-Archive -Path $archive -DestinationPath $root -Force
+          }
+
+      - name: Set portable executable path
+        shell: pwsh
+        run: |
+          $root = "${{ steps.vscode.outputs.root }}"
+          switch ($env:RUNNER_OS) {
+            "Windows" {
+              $exe = Get-ChildItem -Path $root -Filter "Code.exe" -File -Recurse | Select-Object -First 1
+            }
+            "Linux" {
+              $exe = Get-ChildItem -Path $root -Filter "code" -File -Recurse | Select-Object -First 1
+            }
+            "macOS" {
+              $app = Get-ChildItem -Path $root -Directory -Filter "Visual Studio Code.app" -Recurse | Select-Object -First 1
+              if (-not $app) { throw "Portable archive did not contain Visual Studio Code.app" }
+              $exe = Get-Item (Join-Path $app.FullName "Contents/MacOS/Electron")
+            }
+          }
+          if (-not $exe -or -not (Test-Path $exe.FullName)) { throw "Portable VS Code executable was not found under $root" }
+          "SEPARATELY_E2E_VSCODE_BIN=$($exe.FullName)" >> $env:GITHUB_ENV
+          "SEPARATELY_E2E_VSCODE_VERSION=${{ steps.vscode.outputs.version }}" >> $env:GITHUB_ENV
+          "Official VS Code ${{ steps.vscode.outputs.version }} executable: $($exe.FullName)" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Install Linux desktop and sandbox tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils xdotool bubblewrap xdg-dbus-proxy dbus desktop-file-utils libgtk-3-0t64 libnss3 libasound2t64 libxkbfile1 libsecret-1-0 libgbm1 libx11-xcb1 libxss1 libxtst6
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and run VS Code E2E
+        shell: bash
+        run: |
+          cargo build --release --bin separately
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a -s "-screen 0 1280x800x24 -ac" dbus-run-session -- env -u XAUTHORITY cargo test --release --test e2e_real_app -- --ignored --nocapture
+          else
+            cargo test --release --test e2e_real_app -- --ignored --nocapture
+          fi
