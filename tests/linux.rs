@@ -28,6 +28,7 @@ fn sandbox_args_are_a_golden_snapshot() {
         dbus_host: Some(PathBuf::from("/s/data/dbus-proxy.sock")),
         dbus_sandbox: Some(PathBuf::from("/run/user/1000/bus")),
         exe_ro_bind: None,
+        extra_binds: vec![],
         lang: "C.UTF-8".into(),
     };
     let plan = sandbox_args(&i);
@@ -91,6 +92,27 @@ fn sandbox_args_are_a_golden_snapshot() {
         "--class=separately-cursor-work",
     ];
     assert_eq!(plan, expected);
+
+    let home_file = PathBuf::from("/home/runner/.config/settings.json");
+    let mut with_link = SandboxInputs {
+        extra_binds: vec![home_file.clone()],
+        ..i
+    };
+    let linked = sandbox_args(&with_link);
+    let bind_at = linked
+        .windows(3)
+        .position(|w| w[0] == "--bind" && w[1] == "/home/runner/.config/settings.json")
+        .expect("linked home file is bound back in");
+    let mask_at = linked
+        .windows(2)
+        .position(|w| w[0] == "--tmpfs" && w[1] == "/home")
+        .unwrap();
+    assert!(
+        bind_at + 2 > mask_at,
+        "bind must come after the /tmpfs /home mask"
+    );
+    assert_eq!(linked[bind_at + 2], "/home/runner/.config/settings.json");
+    with_link.extra_binds.clear();
 }
 
 #[test]
@@ -180,4 +202,105 @@ fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&paths)
         .map(|dir| dir.join(name))
         .find(|p| p.is_file())
+}
+
+#[test]
+fn sandbox_keeps_a_linked_home_file_and_hides_its_sibling() {
+    if preflight_sandbox().is_err() {
+        return;
+    }
+    let base = tmp("seam");
+    let real = tmp("seam-home");
+    let source = real.join("shared");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("settings.json"), "{\"theme\":\"dark\"}").unwrap();
+    fs::write(source.join("secret.txt"), "top-secret").unwrap();
+    let add = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args(["add", "cursor", "p1"])
+        .env("SEPARATELY_HOME", &base)
+        .env("XDG_DATA_HOME", &base)
+        .output()
+        .unwrap();
+    assert_eq!(add.status.code(), Some(0));
+    let link = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args([
+            "link",
+            "cursor",
+            "p1",
+            "--share",
+            "settings.json",
+            "--source",
+            source.to_str().unwrap(),
+        ])
+        .env("SEPARATELY_HOME", &base)
+        .env("XDG_DATA_HOME", &base)
+        .output()
+        .unwrap();
+    assert_eq!(
+        link.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let settings = source.join("settings.json");
+    let secret = source.join("secret.txt");
+    let run = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args([
+            "run",
+            "cursor",
+            "p1",
+            "--binary-path",
+            env!("CARGO_BIN_EXE_canary-app"),
+            "--sandbox",
+        ])
+        .env("SEPARATELY_HOME", &base)
+        .env("HOME", &real)
+        .env("CANARY_PROBE_READ", &settings)
+        .env("CANARY_PROBE_SECRET", &secret)
+        .env("CANARY_TOKEN", "linked")
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let data = base.join("profiles").join("cursor").join("p1").join("data");
+    assert_eq!(
+        fs::read_to_string(data.join("probe.txt")).unwrap().trim(),
+        "FOUND"
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("secret-probe.txt"))
+            .unwrap()
+            .trim(),
+        "ENOENT"
+    );
+    // A linked source deleted on the host must not make bwrap abort.
+    fs::remove_file(&settings).unwrap();
+    let gone = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .args([
+            "run",
+            "cursor",
+            "p1",
+            "--binary-path",
+            env!("CARGO_BIN_EXE_canary-app"),
+            "--sandbox",
+        ])
+        .env("SEPARATELY_HOME", &base)
+        .env("HOME", &real)
+        .env("CANARY_PROBE_READ", &settings)
+        .output()
+        .unwrap();
+    assert_eq!(
+        gone.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&gone.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(data.join("probe.txt")).unwrap().trim(),
+        "ENOENT"
+    );
 }

@@ -177,7 +177,7 @@ fn add_remove_and_unsupported_refusal() {
 fn dry_run_and_bwrap_construction() {
     let base = tmp("run");
     let r = find_recipe("cursor").unwrap();
-    let spec = build_command(&r, &base, "work", false).unwrap();
+    let spec = build_command(&r, &base, "work", false, None).unwrap();
     // Build the expected path from the temp root by hand, not via profile_dir,
     // so a layout regression cannot pass the comparison by construction.
     let data_dir = base
@@ -187,7 +187,7 @@ fn dry_run_and_bwrap_construction() {
         .join("data");
     let expected = format!("--user-data-dir={}", data_dir.display());
     assert!(spec.args.contains(&expected), "args: {:?}", spec.args);
-    let sandboxed = build_command(&r, &base, "work", true);
+    let sandboxed = build_command(&r, &base, "work", true, None);
     if os_key() == "linux" {
         let spec = sandboxed.unwrap();
         assert_eq!(spec.program, "bwrap");
@@ -197,9 +197,9 @@ fn dry_run_and_bwrap_construction() {
         assert_eq!(f.code(), 11);
     }
     let teams = find_recipe("microsoft-teams").unwrap();
-    let refused = build_command(&teams, &base, "work", false).unwrap_err();
+    let refused = build_command(&teams, &base, "work", false, None).unwrap_err();
     assert_eq!(refused.code(), 20);
-    let no_candidate = build_command(&fixture("fixture"), &base, "work", false).unwrap_err();
+    let no_candidate = build_command(&fixture("fixture"), &base, "work", false, None).unwrap_err();
     assert_eq!(no_candidate.code(), 10);
 }
 
@@ -500,7 +500,7 @@ fn proxy_is_stored_and_injected_into_the_plan() {
         .unwrap();
     assert_eq!(entry.proxy.as_deref(), Some("http://127.0.0.1:8080"));
     let r = find_recipe("cursor").unwrap();
-    let spec = plan_spec(&r, &base, "work", false).unwrap();
+    let spec = plan_spec(&r, &base, "work", false, None).unwrap();
     assert!(spec
         .env
         .iter()
