@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*.*.*"
+    branches:
+      - feat/sep-043-release-packaging
   workflow_dispatch:
     inputs:
       rehearsal:
