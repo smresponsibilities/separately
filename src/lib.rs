@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 mod badge;
 mod docs;
 mod platform;
+mod vscode;
 
 pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
@@ -1622,6 +1623,9 @@ pub fn resolve_executable(
     if let Some(p) = override_path {
         if p.is_file() {
             platform::check_supported(p)?;
+            if recipe.id == "vscode" {
+                vscode::check_profile_data_override(Some(p))?;
+            }
             return Ok(p.to_path_buf());
         }
         return Err(Failure::BinaryNotFound {
@@ -1633,6 +1637,9 @@ pub fn resolve_executable(
     match found {
         Some(p) => {
             platform::check_supported(&p)?;
+            if recipe.id == "vscode" {
+                vscode::check_profile_data_override(Some(&p))?;
+            }
             Ok(p)
         }
         None => Err(Failure::BinaryNotFound {
@@ -1654,6 +1661,9 @@ pub fn build_command(
             app: recipe.id.clone(),
             reason: recipe.reason.clone(),
         });
+    }
+    if recipe.id == "vscode" {
+        vscode::check_profile_data_override(binary_path)?;
     }
     let dir = profile_dir(base, &recipe.id, profile).join("data");
     let exe = match binary_path {

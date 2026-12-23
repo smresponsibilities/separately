@@ -1161,7 +1161,25 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         sentinel
     };
 
+    for override_name in ["VSCODE_APPDATA", "VSCODE_PORTABLE"] {
+        let location = base.path().join("blocked-shared-vscode-data");
+        let refused = base_command(base.path(), &xdg, &apps)
+            .args(["run", "vscode", ALPHA, "--no-oauth-warn", "--binary-path"])
+            .arg(binary)
+            .env(override_name, &location)
+            .output()
+            .expect("try official VS Code with an override that defeats profile isolation");
+        let identifies_override = String::from_utf8_lossy(&refused.stderr).contains(override_name);
+        expect_exit(
+            refused,
+            11,
+            "VS Code data override must be refused before launch",
+        );
+        assert!(identifies_override);
+        assert!(!location.exists(), "shared data unexpectedly written");
+    }
     receipt.record("profiles_and_launchers_created");
+    receipt.record("vendor_data_overrides_refused");
     let alpha_log = base.path().join("vscode-alpha.log");
     let beta_log = base.path().join("vscode-beta.log");
     let mut alpha = spawn_vscode(
