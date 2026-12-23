@@ -46,6 +46,13 @@ struct RunningApp {
     log: PathBuf,
 }
 
+#[derive(Clone, Copy)]
+struct LaunchOptions {
+    sandbox: bool,
+    stamp_windows: bool,
+    via_generated_wrapper: bool,
+}
+
 impl RunningApp {
     fn is_alive(&mut self) -> bool {
         self.child
@@ -384,15 +391,13 @@ fn spawn_vscode(
     binary: &Path,
     profile: &str,
     log: &Path,
-    sandbox: bool,
-    stamp_windows: bool,
-    via_generated_wrapper: bool,
+    options: LaunchOptions,
 ) -> RunningApp {
     let file = File::create(log).expect("create VS Code launch log");
     let mut command;
     #[cfg(target_os = "macos")]
     {
-        if via_generated_wrapper {
+        if options.via_generated_wrapper {
             let launcher = apps
                 .join(format!("VS Code ({profile}).app"))
                 .join("Contents/MacOS/launcher");
@@ -408,7 +413,7 @@ fn spawn_vscode(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = via_generated_wrapper;
+        let _ = options.via_generated_wrapper;
         command = base_command(base, xdg, apps);
         command
             .args(["run", "vscode", profile, "--binary-path"])
@@ -416,17 +421,17 @@ fn spawn_vscode(
             .arg("--no-oauth-warn");
     }
     #[cfg(target_os = "linux")]
-    if sandbox {
+    if options.sandbox {
         command.arg("--sandbox");
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = sandbox;
+    let _ = options.sandbox;
     #[cfg(target_os = "windows")]
-    if stamp_windows {
+    if options.stamp_windows {
         command.arg("--stamp-windows");
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = stamp_windows;
+    let _ = options.stamp_windows;
     command
         .stdout(Stdio::from(file.try_clone().expect("clone launch log")))
         .stderr(Stdio::from(file));
@@ -777,9 +782,11 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         binary,
         ALPHA,
         &alpha_log,
-        cfg!(target_os = "linux"),
-        cfg!(target_os = "windows"),
-        cfg!(target_os = "macos"),
+        LaunchOptions {
+            sandbox: cfg!(target_os = "linux"),
+            stamp_windows: cfg!(target_os = "windows"),
+            via_generated_wrapper: cfg!(target_os = "macos"),
+        },
     );
     let mut beta = spawn_vscode(
         base.path(),
@@ -788,9 +795,11 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         binary,
         BETA,
         &beta_log,
-        cfg!(target_os = "linux"),
-        false,
-        false,
+        LaunchOptions {
+            sandbox: cfg!(target_os = "linux"),
+            stamp_windows: false,
+            via_generated_wrapper: false,
+        },
     );
     wait_for_app(&mut alpha, base.path());
     wait_for_app(&mut beta, base.path());
@@ -827,9 +836,11 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         binary,
         ALPHA,
         &alpha_restart_log,
-        cfg!(target_os = "linux"),
-        cfg!(target_os = "windows"),
-        cfg!(target_os = "macos"),
+        LaunchOptions {
+            sandbox: cfg!(target_os = "linux"),
+            stamp_windows: cfg!(target_os = "windows"),
+            via_generated_wrapper: cfg!(target_os = "macos"),
+        },
     );
     let mut beta_restarted = spawn_vscode(
         base.path(),
@@ -838,9 +849,11 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         binary,
         BETA,
         &beta_restart_log,
-        cfg!(target_os = "linux"),
-        false,
-        false,
+        LaunchOptions {
+            sandbox: cfg!(target_os = "linux"),
+            stamp_windows: false,
+            via_generated_wrapper: false,
+        },
     );
     wait_for_app(&mut alpha_restarted, base.path());
     wait_for_app(&mut beta_restarted, base.path());
