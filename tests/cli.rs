@@ -253,3 +253,28 @@ fn read_only_commands_leave_the_store_alone() {
     );
     assert!(corrupt_backups(&h).is_empty());
 }
+
+#[test]
+fn docs_gen_writes_and_checks_the_site() {
+    let h = home("docsgen");
+    let out_path = h.to_str().unwrap().to_string();
+    let out = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let page = h.join("site/separately/apps/cursor/index.html");
+    assert!(page.is_file());
+    assert!(h.join("docs/generated/compatibility.md").is_file());
+    assert!(h.join("site/separately/sitemap.xml").is_file());
+    let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&check), 0, "{}", stderr(&check));
+    let html = std::fs::read_to_string(&page).unwrap();
+    assert!(html.contains("separately add cursor work"), "{html}");
+    let stale = format!("{html}\n<!-- stale -->\n");
+    std::fs::write(&page, stale).unwrap();
+    let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&check), 12, "{}", stderr(&check));
+    assert!(stderr(&check).contains("error[INVALID_INPUT]"));
+    let regen = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&regen), 0, "{}", stderr(&regen));
+    let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&check), 0, "{}", stderr(&check));
+}

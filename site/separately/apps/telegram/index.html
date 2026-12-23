@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Run Two Telegram Desktop Accounts on Windows, Linux &amp; macOS | Separately</title>
+<meta name="description" content="Run two Telegram Desktop accounts side by side with separate logins, data directories and taskbar or dock identities using Separately." />
+<link rel="canonical" href="https://shivammahajan.com/separately/apps/telegram/" />
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Separately — Telegram Desktop","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows, Linux, macOS","description":"Run two Telegram Desktop accounts side by side with separate logins, data directories and taskbar or dock identities using Separately.","url":"https://shivammahajan.com/separately/apps/telegram/","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<style>body{font-family:system-ui,sans-serif;line-height:1.5;margin:0 auto;max-width:54rem;padding:1rem}header{border-bottom:1px solid #8886;margin-bottom:1.5rem;padding-bottom:.75rem}footer{border-top:1px solid #8886;margin-top:2rem;padding-top:.75rem}nav a{margin-right:1rem}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}pre{overflow-x:auto;padding:1rem;border:1px solid #8886;border-radius:6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #8886;padding:.5rem;text-align:left;vertical-align:top}</style>
+</head>
+<body>
+<header><nav><a href="/separately/">Separately</a> <a href="/separately/apps/">All apps</a></nav></header>
+<main>
+<h1>Run two Telegram Desktop accounts</h1>
+<p>Separately launches the same copy of Telegram Desktop with a separate data directory, login session and taskbar or dock identity. Recipe status: <strong>untested</strong>.</p>
+<p>Declared OS support: <strong>Linux, macOS, Windows</strong>.</p>
+<h2>Isolation by OS</h2>
+<table>
+<thead><tr><th>OS</th><th>Isolation</th></tr></thead>
+<tbody>
+<tr><td>Windows</td><td>Flag-only plus a per-profile <code>.lnk</code> carrying <code>AppUserModelId</code> <code>Separately.&lt;app&gt;.&lt;profile&gt;</code>, the relaunch command and the badged icon, with the matching <code>HKCU\Software\Classes\AppUserModelId</code> registration. Pass <code>--stamp-windows</code> (or use a recipe with <code>window_stamp: true</code>) to start the in-process window stamper for app windows whose owning PID is in the profile's Job Object.</td></tr>
+<tr><td>Linux</td><td>Optional bubblewrap sandbox with <code>run --sandbox</code>: <code>--tmpfs</code> masks for <code>/home</code>, <code>/root</code>, <code>/tmp</code> and <code>/run</code>, a filtered <code>xdg-dbus-proxy</code> session bus and a <code>.desktop</code> entry with a unique <code>StartupWMClass</code>. <code>doctor</code> fails closed with exit 11 when <code>bwrap</code> or unprivileged user namespaces are unavailable.</td></tr>
+<tr><td>macOS</td><td>A wrapper <code>.app</code> under <code>~/Applications/Separately</code> (override <code>SEPARATELY_APPS_DIR</code>) with its own <code>CFBundleIdentifier</code> and badged <code>.icns</code>. Mac App Store bundles carrying <code>Contents/_MASReceipt/receipt</code> are refused with <code>APP_UNSUPPORTED</code> (exit 20) because their container ignores an isolated data dir.</td></tr>
+</tbody>
+</table>
+<h2>Sign-in</h2>
+<p>OAuth mode: <code>loopback</code> — sign-in completes in your default browser on a local port.</p>
+<h2>Shareable config paths</h2>
+<p>This recipe declares no shareable paths (<code>shareable_paths: []</code>).</p>
+<h2>Commands</h2>
+<pre><code>separately add telegram work
+separately run telegram work
+separately diff telegram work
+separately remove telegram work --purge
+</code></pre>
+<h2>Caveats</h2>
+<ul>
+<li>Telegram Desktop takes -workdir rather than --user-data-dir; not yet tested on a real install</li>
+</ul>
+<p>Source recipe: <code>recipes/telegram.yaml</code>.</p>
+</main>
+<footer><p>Separately is free and open source — no account, no telemetry. <a href="https://github.com/smresponsibilities/separately">Source on GitHub</a>.</p></footer>
+</body>
+</html>

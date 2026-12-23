@@ -6,9 +6,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod badge;
+mod docs;
 mod platform;
 
 pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
+pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
 
 #[cfg(target_os = "linux")]
