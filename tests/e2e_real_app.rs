@@ -331,11 +331,20 @@ fn assert_no_host_vscode_config(base: &Path) {
         base.join("localappdata/Code"),
     ];
     for path in candidates {
-        assert!(
-            !path.exists(),
-            "VS Code wrote outside the managed profile data: {}",
-            path.display()
-        );
+        if path.exists() {
+            let mut entries: Vec<String> = fs::read_dir(&path)
+                .map(|dir| {
+                    dir.flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            entries.sort();
+            panic!(
+                "VS Code wrote outside the managed profile data: {} (contains: {entries:?})",
+                path.display()
+            );
+        }
     }
 }
 
@@ -585,32 +594,47 @@ fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// Everything the next person needs when no window shows up: the real class
-/// names on the display, the profile processes still running, and both launch
-/// logs.
+/// One line per distinct WM_CLASS the display is showing, plus the tail of each
+/// launch log, so a missed window is diagnosable from the CI log alone.
 #[cfg(target_os = "linux")]
 fn describe_linux_display(logs: &[(&str, &Path)]) -> String {
-    let tree = Command::new("xwininfo")
-        .args(["-root", "-tree"])
+    use std::collections::BTreeMap;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    if let Ok(output) = Command::new("xdotool")
+        .args(["search", "--onlyvisible", "--class", ".*"])
         .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_else(|error| format!("<xwininfo failed: {error}>"));
-    let processes = Command::new("ps")
-        .args(["-eo", "pid,ppid,stat,comm,args"])
-        .output()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter(|line| {
-                    line.contains("separately-vscode") || line.contains("VSCode-linux")
-                })
+    {
+        for window in String::from_utf8_lossy(&output.stdout).lines() {
+            let class = Command::new("xdotool")
+                .args(["getwindowclassname", window])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .unwrap_or_else(|| "<no class>".to_string());
+            *counts.entry(class).or_default() += 1;
+        }
+    }
+    let mut report = if counts.is_empty() {
+        "visible windows: none".to_string()
+    } else {
+        format!(
+            "visible windows: {}",
+            counts
+                .iter()
+                .map(|(class, count)| format!("{class}={count}"))
                 .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_else(|error| format!("<ps failed: {error}>"));
-    let mut report = format!("X11 tree:\n{tree}\nprofile processes:\n{processes}\n");
+                .join(", ")
+        )
+    };
     for (label, path) in logs {
-        report.push_str(&format!("{label} log:\n{}\n", log_text(path)));
+        let text = log_text(path);
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines.len().saturating_sub(6);
+        report.push_str(&format!(
+            "\n{label} log tail:\n{}",
+            lines[start..].join("\n")
+        ));
     }
     report
 }
@@ -880,10 +904,8 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         assert_ne!(window, 0, "EnumWindows returned an invalid HWND");
     }
     #[cfg(target_os = "linux")]
-    let profile_logs: [(&str, &Path); 2] = [
-        ("alpha", alpha_log.as_path()),
-        ("beta", beta_log.as_path()),
-    ];
+    let profile_logs: [(&str, &Path); 2] =
+        [("alpha", alpha_log.as_path()), ("beta", beta_log.as_path())];
     #[cfg(target_os = "linux")]
     wait_for_linux_window_classes(&profile_logs);
 

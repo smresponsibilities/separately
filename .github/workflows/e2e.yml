@@ -66,12 +66,18 @@ jobs:
         if: steps.vscode-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $root = "${{ steps.vscode.outputs.root }}"
           $archive = Join-Path $env:RUNNER_TEMP "vscode-${{ steps.vscode.outputs.version }}.zip"
           $url = "https://update.code.visualstudio.com/${{ steps.vscode.outputs.version }}/${{ steps.vscode.outputs.platform }}/stable"
           Invoke-WebRequest -Uri $url -OutFile $archive
           if ($env:RUNNER_OS -eq "Linux") {
             tar -xzf $archive -C $root
+          } elseif ($env:RUNNER_OS -eq "macOS") {
+            # Expand-Archive drops the symlinks and mode bits inside an .app
+            # bundle, which leaves Contents/MacOS/Electron missing. ditto is the
+            # archive tool macOS bundles need.
+            ditto -x -k $archive $root
           } else {
             Expand-Archive -Path $archive -DestinationPath $root -Force
           }
@@ -93,7 +99,10 @@ jobs:
               $exe = Get-Item (Join-Path $app.FullName "Contents/MacOS/Electron")
             }
           }
-          if (-not $exe -or -not (Test-Path $exe.FullName)) { throw "Portable VS Code executable was not found under $root" }
+          if (-not $exe -or -not (Test-Path $exe.FullName)) {
+            Get-ChildItem -Path $root -Recurse -Depth 3 | Select-Object -First 40 FullName | Out-Host
+            throw "Portable VS Code executable was not found under $root"
+          }
           "SEPARATELY_E2E_VSCODE_BIN=$($exe.FullName)" >> $env:GITHUB_ENV
           "SEPARATELY_E2E_VSCODE_VERSION=${{ steps.vscode.outputs.version }}" >> $env:GITHUB_ENV
           "Official VS Code ${{ steps.vscode.outputs.version }} executable: $($exe.FullName)" >> $env:GITHUB_STEP_SUMMARY
