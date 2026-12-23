@@ -31,7 +31,14 @@ class MacBundle(unittest.TestCase):
                 self.meta["CFBundleExecutable"] = name
                 self.write_meta(fmt)
                 exe = self.executable(name)
-                self.assertEqual(resolve(self.root, "1.151.1"), exe)
+                self.assertEqual(resolve(self.root, "1.151.1"), exe.resolve(strict=True))
+
+    def test_canonical_temp_root_alias(self):
+        self.write_meta()
+        exe = self.executable("Code")
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(resolve(alias, "1.151.1"), exe.resolve(strict=True))
 
     def test_rejects_missing_declared_entry_even_when_old_binary_exists(self):
         self.executable("Electron")

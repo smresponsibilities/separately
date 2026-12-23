@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -86,6 +87,7 @@ struct RunningApp {
     child: Child,
     profile: String,
     log: PathBuf,
+    prior_log_sessions: BTreeSet<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -415,39 +417,61 @@ fn log_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("<could not read log: {error}>"))
 }
 
-fn has_new_renderer_log(logs: &Path) -> bool {
-    let children = |path: &Path| {
-        fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect::<Vec<_>>()
+fn log_session_dirs(root: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
+    let mut paths = BTreeSet::new();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) => return Err(error),
     };
-    children(logs).into_iter().any(|session| {
-        children(&session).into_iter().any(|window| {
-            window
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            paths.insert(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+fn has_new_renderer_log(logs: &Path, prior_sessions: &BTreeSet<PathBuf>) -> std::io::Result<bool> {
+    let now = log_session_dirs(logs)?;
+    for session in now.difference(prior_sessions) {
+        for window in log_session_dirs(session)? {
+            if window
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("window"))
                 && window.join("renderer.log").is_file()
-        })
-    })
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[test]
-fn stale_or_main_process_logs_cannot_prove_renderer_start() {
+fn stale_sessions_cannot_prove_renderer_start_even_with_live_open_files() {
     let tmp = TempTree::new();
     let logs = tmp.path().join("logs");
-    assert!(!has_new_renderer_log(&logs));
-    let session = logs.join("session");
-    fs::create_dir_all(session.join("window1")).unwrap();
-    fs::write(session.join("main.log"), "").unwrap();
-    assert!(!has_new_renderer_log(&logs));
-    fs::write(session.join("window1/renderer.log"), "").unwrap();
-    assert!(has_new_renderer_log(&logs));
-    fs::rename(&logs, tmp.path().join("logs-previous")).unwrap();
-    assert!(!has_new_renderer_log(&logs));
+    let old = logs.join("old-session/window1");
+    let old_unfinished = logs.join("old-unfinished/window1");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&old_unfinished).unwrap();
+    let still_open = File::create(old.join("renderer.log")).unwrap();
+    let prior_sessions = log_session_dirs(&logs).unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    fs::write(old_unfinished.join("renderer.log"), "").unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+
+    let fresh = logs.join("new-session/window1");
+    fs::create_dir_all(&fresh).unwrap();
+    fs::write(fresh.parent().unwrap().join("main.log"), "").unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    fs::write(fresh.join("renderer.log"), "").unwrap();
+    assert!(has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    assert!(old.join("renderer.log").is_file());
+    drop(still_open);
 }
 
 fn wait_for_app(app: &mut RunningApp, base: &Path) {
@@ -467,7 +491,11 @@ fn wait_for_app(app: &mut RunningApp, base: &Path) {
             .and_then(|text| text.trim().parse::<u32>().ok());
         if pid == Some(app.child.id())
             && state_db.is_file()
-            && has_new_renderer_log(&profile_data(base, &app.profile).join("logs"))
+            && has_new_renderer_log(
+                &profile_data(base, &app.profile).join("logs"),
+                &app.prior_log_sessions,
+            )
+            .expect("inspect renderer logs without moving previous sessions")
         {
             return;
         }
@@ -498,6 +526,8 @@ fn spawn_vscode(
     log: &Path,
     options: LaunchOptions,
 ) -> RunningApp {
+    let prior_log_sessions = log_session_dirs(&profile_data(base, profile).join("logs"))
+        .expect("record previous VS Code sessions before launching");
     let file = File::create(log).expect("create VS Code launch log");
     let mut command;
     #[cfg(target_os = "macos")]
@@ -545,6 +575,7 @@ fn spawn_vscode(
         child: command.spawn().expect("launch separately run vscode"),
         profile: profile.to_string(),
         log: log.to_path_buf(),
+        prior_log_sessions,
     }
 }
 
@@ -1236,13 +1267,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(target_os = "linux")]
     wait_for_no_proxy_processes();
 
-    // The old state DB is intentionally preserved. Archive only generated logs
-    // in this disposable fixture so yesterday's renderer cannot pass reopen.
-    for profile in [ALPHA, BETA] {
-        let data = profile_data(base.path(), profile);
-        fs::rename(data.join("logs"), data.join("logs-before-reopen"))
-            .expect("archive first launch logs");
-    }
+    // The vendor's session log names have one-second granularity. Let a
+    // fresh session be distinguishable without moving or deleting old logs
+    // (Windows can still have a transient open file handle after taskkill).
+    thread::sleep(Duration::from_millis(1_100));
     let alpha_restart_log = base.path().join("vscode-alpha-restart.log");
     let beta_restart_log = base.path().join("vscode-beta-restart.log");
     let mut alpha_restarted = spawn_vscode(
