@@ -1376,6 +1376,7 @@ pub fn build_command(
     base: &Path,
     profile: &str,
     sandbox: bool,
+    binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
     if recipe.status == Status::Unsupported {
         return Err(Failure::AppUnsupported {
@@ -1384,15 +1385,18 @@ pub fn build_command(
         });
     }
     let dir = profile_dir(base, &recipe.id, profile).join("data");
-    let exe = recipe
-        .executables
-        .get(os_key())
-        .and_then(|v| v.first())
-        .cloned()
-        .ok_or_else(|| Failure::BinaryNotFound {
-            app: recipe.id.clone(),
-            checked: vec![],
-        })?;
+    let exe = match binary_path {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => recipe
+            .executables
+            .get(os_key())
+            .and_then(|v| v.first())
+            .cloned()
+            .ok_or_else(|| Failure::BinaryNotFound {
+                app: recipe.id.clone(),
+                checked: vec![],
+            })?,
+    };
     let fill = |s: &str| s.replace("{profile_dir}", &dir.to_string_lossy());
     let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
@@ -1646,8 +1650,9 @@ pub fn plan_spec(
     base: &Path,
     profile: &str,
     sandbox: bool,
+    binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
-    let mut spec = build_command(recipe, base, profile, sandbox)?;
+    let mut spec = build_command(recipe, base, profile, sandbox, binary_path)?;
     if let Some(entry) = peek_entry(base, &recipe.id, profile) {
         if let Some(proxy) = entry.proxy {
             spec.env.push(("HTTP_PROXY".into(), proxy.clone()));
@@ -1665,7 +1670,7 @@ pub fn plan_json(
     sandbox: bool,
     binary_path: Option<&Path>,
 ) -> Result<String, Failure> {
-    let spec = plan_spec(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox, binary_path)?;
     let binary = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),

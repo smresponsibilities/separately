@@ -58,7 +58,7 @@ fn print_plan(
         );
         return Ok(());
     }
-    let spec = plan_spec(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox, binary_path)?;
     let program = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),
@@ -170,7 +170,13 @@ fn main() {
                     Ok(p) => p,
                     Err(f) => fail(f),
                 };
-                let spec = match plan_spec(&recipe, &base, &args[2], flag(&args, "--sandbox")) {
+                let spec = match plan_spec(
+                    &recipe,
+                    &base,
+                    &args[2],
+                    flag(&args, "--sandbox"),
+                    Some(&exe),
+                ) {
                     Ok(s) => s,
                     Err(f) => fail(f),
                 };
@@ -216,7 +222,7 @@ fn main() {
                         }
                     }
                 }
-                let mut cmd = Command::new(&exe);
+                let mut cmd = Command::new(&spec.program);
                 cmd.args(&spec.args);
                 for (k, v) in &spec.env {
                     cmd.env(k, v);
