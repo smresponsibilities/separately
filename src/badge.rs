@@ -33,7 +33,7 @@ fn shade(u: f32, v: f32, base: [u8; 3], badge: [u8; 3]) -> Option<[u8; 3]> {
     let dx = (u - 0.5).abs();
     let dy = (v - 0.5).abs();
     let half = 0.5;
-    let corner = 0.16;
+    let corner = 0.22;
     let inside = if dx <= half - corner || dy <= half - corner {
         dx <= half && dy <= half
     } else {
