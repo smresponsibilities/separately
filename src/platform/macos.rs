@@ -175,6 +175,7 @@ pub fn bwrap_plan(
     _home: &Path,
     _exe: &str,
     _args: Vec<String>,
+    _extra_binds: Vec<PathBuf>,
 ) -> Vec<String> {
     Vec::new()
 }

@@ -58,7 +58,7 @@ fn print_plan(
         );
         return Ok(());
     }
-    let spec = plan_spec(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox, binary_path)?;
     let program = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),
@@ -123,13 +123,15 @@ fn main() {
                 replace: flag(&args, "--replace"),
                 unsafe_allow_auth: flag(&args, "--unsafe-allow-auth"),
             };
-            run(link_profile(&base, &args[1], &args[2], &opts).map(|(names, hard)| {
-                let mut line = format!("linked {}", names.join(", "));
-                if hard {
-                    line.push_str(" (hardlinks: Developer Mode is off)");
-                }
-                line
-            }));
+            run(
+                link_profile(&base, &args[1], &args[2], &opts).map(|(names, hard)| {
+                    let mut line = format!("linked {}", names.join(", "));
+                    if hard {
+                        line.push_str(" (hardlinks: Developer Mode is off)");
+                    }
+                    line
+                }),
+            );
         }
         Some("unlink") if args.len() >= 3 => {
             let names = share_list(&args);
@@ -139,7 +141,12 @@ fn main() {
             );
         }
         Some("diff") if args.len() >= 3 => {
-            run(diff_profile(&base, &args[1], &args[2], flag(&args, "--json")));
+            run(diff_profile(
+                &base,
+                &args[1],
+                &args[2],
+                flag(&args, "--json"),
+            ));
         }
         Some("ack-oauth") if args.len() >= 3 => {
             run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
@@ -163,7 +170,13 @@ fn main() {
                     Ok(p) => p,
                     Err(f) => fail(f),
                 };
-                let spec = match plan_spec(&recipe, &base, &args[2], flag(&args, "--sandbox")) {
+                let spec = match plan_spec(
+                    &recipe,
+                    &base,
+                    &args[2],
+                    flag(&args, "--sandbox"),
+                    Some(&exe),
+                ) {
                     Ok(s) => s,
                     Err(f) => fail(f),
                 };
@@ -209,7 +222,7 @@ fn main() {
                         }
                     }
                 }
-                let mut cmd = Command::new(&exe);
+                let mut cmd = Command::new(&spec.program);
                 cmd.args(&spec.args);
                 for (k, v) in &spec.env {
                     cmd.env(k, v);

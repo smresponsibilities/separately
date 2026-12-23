@@ -9,6 +9,7 @@ mod badge;
 mod platform;
 
 pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
+pub use platform::{preflight_sandbox, Job};
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
@@ -1383,6 +1384,7 @@ pub fn build_command(
     base: &Path,
     profile: &str,
     sandbox: bool,
+    binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
     if recipe.status == Status::Unsupported {
         return Err(Failure::AppUnsupported {
@@ -1391,15 +1393,18 @@ pub fn build_command(
         });
     }
     let dir = profile_dir(base, &recipe.id, profile).join("data");
-    let exe = recipe
-        .executables
-        .get(os_key())
-        .and_then(|v| v.first())
-        .cloned()
-        .ok_or_else(|| Failure::BinaryNotFound {
-            app: recipe.id.clone(),
-            checked: vec![],
-        })?;
+    let exe = match binary_path {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => recipe
+            .executables
+            .get(os_key())
+            .and_then(|v| v.first())
+            .cloned()
+            .ok_or_else(|| Failure::BinaryNotFound {
+                app: recipe.id.clone(),
+                checked: vec![],
+            })?,
+    };
     let fill = |s: &str| s.replace("{profile_dir}", &dir.to_string_lossy());
     let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
@@ -1423,7 +1428,23 @@ pub fn build_command(
             step: "sandbox".into(),
             source: e.to_string(),
         })?;
-        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args);
+        let mut extra_binds: Vec<PathBuf> = vec![];
+        if let Some(entry) = peek_entry(base, &recipe.id, profile) {
+            for source in entry.links.values() {
+                let p = PathBuf::from(source);
+                let s = p.to_string_lossy().into_owned();
+                // A link whose source was deleted on the host is skipped: bwrap
+                // would otherwise abort with a raw "Can't find source path".
+                if p.is_file()
+                    && ["/home/", "/root/", "/tmp/", "/run/"]
+                        .iter()
+                        .any(|r| s.starts_with(r))
+                {
+                    extra_binds.push(p);
+                }
+            }
+        }
+        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args, extra_binds);
         return Ok(CommandSpec {
             program: "bwrap".into(),
             args: bargs,
@@ -1644,8 +1665,9 @@ pub fn plan_spec(
     base: &Path,
     profile: &str,
     sandbox: bool,
+    binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
-    let mut spec = build_command(recipe, base, profile, sandbox)?;
+    let mut spec = build_command(recipe, base, profile, sandbox, binary_path)?;
     if let Some(entry) = peek_entry(base, &recipe.id, profile) {
         if let Some(proxy) = entry.proxy {
             spec.env.push(("HTTP_PROXY".into(), proxy.clone()));
@@ -1663,7 +1685,7 @@ pub fn plan_json(
     sandbox: bool,
     binary_path: Option<&Path>,
 ) -> Result<String, Failure> {
-    let spec = plan_spec(recipe, base, profile, sandbox)?;
+    let spec = plan_spec(recipe, base, profile, sandbox, binary_path)?;
     let binary = match binary_path {
         Some(p) => p.display().to_string(),
         None => spec.program.clone(),
@@ -1686,7 +1708,7 @@ pub fn plan_json(
         .map(|(k, v)| format!("[\"{}\",\"{}\"]", json_escape(k), json_escape(v)))
         .collect();
     Ok(format!(
-        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
+        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"}}\n",
         json_escape(&recipe.id),
         args.join(","),
         json_escape(&binary),
@@ -1712,7 +1734,9 @@ pub fn oauth_guidance(recipe: &Recipe) -> String {
                 name = recipe.name
             )
         }
-        OauthMode::Loopback => "sign-in completes in your default browser on a local port".to_string(),
+        OauthMode::Loopback => {
+            "sign-in completes in your default browser on a local port".to_string()
+        }
         OauthMode::None => "none".to_string(),
     }
 }
@@ -1925,9 +1949,11 @@ fn same_file(_a: &Path, _b: &Path) -> bool {
 fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(), Failure> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(source, target).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "link".into(),
-            source: e.to_string(),
+        std::os::unix::fs::symlink(source, target).map_err(|e| {
+            Failure::PartialSetupRolledBack {
+                step: "link".into(),
+                source: e.to_string(),
+            }
         })?;
         *mode = Some("symlink".into());
         Ok(())
@@ -1946,9 +1972,11 @@ fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(
                         fix: "enable Developer Mode, or unlink --copy".into(),
                     });
                 }
-                std::fs::hard_link(source, target).map_err(|e| Failure::PartialSetupRolledBack {
-                    step: "link".into(),
-                    source: e.to_string(),
+                std::fs::hard_link(source, target).map_err(|e| {
+                    Failure::PartialSetupRolledBack {
+                        step: "link".into(),
+                        source: e.to_string(),
+                    }
                 })?;
                 *mode = Some("hardlink".into());
                 Ok(())
@@ -2003,7 +2031,11 @@ pub fn link_profile(
         opts.names.to_vec()
     };
     if names.is_empty() {
-        return Err(invalid("share", 0, "no shareable paths to link".to_string()));
+        return Err(invalid(
+            "share",
+            0,
+            "no shareable paths to link".to_string(),
+        ));
     }
     let source_root = match opts.source {
         Some(s) => s.to_path_buf(),
@@ -2195,12 +2227,7 @@ pub fn unlink_profile(
     Ok(done)
 }
 
-pub fn diff_profile(
-    base: &Path,
-    app: &str,
-    profile: &str,
-    json: bool,
-) -> Result<String, Failure> {
+pub fn diff_profile(base: &Path, app: &str, profile: &str, json: bool) -> Result<String, Failure> {
     let recipe = find_recipe(app)?;
     let previous = load_store(base)?;
     let key = (app.to_string(), profile.to_string());
@@ -2223,41 +2250,44 @@ pub fn diff_profile(
             Some(s) => PathBuf::from(s),
             None => source_root.join(name),
         };
-        let mut class = "identical";
         let mut delta = 0i64;
         let mut hp = String::new();
         let mut hs = String::new();
-        match fs::symlink_metadata(&target) {
+        let class = match fs::symlink_metadata(&target) {
             Err(_) => {
-                class = if source.exists() {
+                if source.exists() {
                     "missing_in_profile"
                 } else {
                     "missing_in_source"
-                };
+                }
             }
             Ok(m) => {
                 if m.file_type().is_symlink() {
                     match fs::read_link(&target) {
                         Ok(d) if d.exists() => {
-                            class = "linked";
                             hs = fs::read(&d).map(|b| sha256_hex(&b)).unwrap_or_default();
+                            "linked"
                         }
-                        _ => class = "broken_link",
+                        _ => "broken_link",
                     }
                 } else if !source.exists() {
-                    class = "missing_in_source";
+                    "missing_in_source"
                 } else if same_file(&target, &source) {
-                    class = "linked";
+                    "linked"
                 } else {
                     let pb = fs::read(&target).unwrap_or_default();
                     let sb = fs::read(&source).unwrap_or_default();
                     hp = sha256_hex(&pb);
                     hs = sha256_hex(&sb);
                     delta = pb.len() as i64 - sb.len() as i64;
-                    class = if hp == hs { "identical" } else { "diverged" };
+                    if hp == hs {
+                        "identical"
+                    } else {
+                        "diverged"
+                    }
                 }
             }
-        }
+        };
         rows.push((name.clone(), class, delta, hp, hs));
     }
     if json {

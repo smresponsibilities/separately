@@ -50,8 +50,7 @@ fn applications_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-                .join(".local/share")
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/share")
         });
     base.join("applications")
 }
@@ -106,6 +105,7 @@ pub struct SandboxInputs {
     pub dbus_host: Option<PathBuf>,
     pub dbus_sandbox: Option<PathBuf>,
     pub exe_ro_bind: Option<PathBuf>,
+    pub extra_binds: Vec<PathBuf>,
     pub lang: String,
 }
 
@@ -155,6 +155,10 @@ pub fn sandbox_args(i: &SandboxInputs) -> Vec<String> {
         let s = d.to_string_lossy().into_owned();
         a.extend(["--ro-bind".into(), s.clone(), s]);
     }
+    for p in &i.extra_binds {
+        let s = p.to_string_lossy().into_owned();
+        a.extend(["--bind".into(), s.clone(), s]);
+    }
     if let Some(w) = &i.wayland {
         let s = w.to_string_lossy().into_owned();
         a.extend(["--bind".into(), s.clone(), s]);
@@ -187,9 +191,11 @@ pub fn sandbox_args(i: &SandboxInputs) -> Vec<String> {
 }
 
 fn runtime_uid() -> Option<String> {
-    std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .and_then(|d| Path::new(&d).file_name().map(|s| s.to_string_lossy().into_owned()))
+    std::env::var("XDG_RUNTIME_DIR").ok().and_then(|d| {
+        Path::new(&d)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+    })
 }
 
 /// Collects the host-side inputs the sandbox needs and builds the bwrap argv.
@@ -199,6 +205,7 @@ pub fn bwrap_plan(
     home: &Path,
     exe: &str,
     args: Vec<String>,
+    extra_binds: Vec<PathBuf>,
 ) -> Vec<String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok().map(PathBuf::from);
     let wayland = match (&runtime, std::env::var("WAYLAND_DISPLAY").ok()) {
@@ -238,6 +245,7 @@ pub fn bwrap_plan(
         dbus_host,
         dbus_sandbox,
         exe_ro_bind,
+        extra_binds,
         lang,
     };
     sandbox_args(&inputs)
@@ -307,7 +315,7 @@ pub fn start_dbus_proxy(host_addr: &str, socket: &Path) -> Result<DbusProxy, Fai
         missing: format!("could not start xdg-dbus-proxy: {e}"),
         fix: "check that xdg-dbus-proxy is executable".into(),
     })?;
-    let mut proxy = DbusProxy {
+    let proxy = DbusProxy {
         child,
         socket: socket.to_path_buf(),
     };
@@ -324,7 +332,6 @@ pub fn start_dbus_proxy(host_addr: &str, socket: &Path) -> Result<DbusProxy, Fai
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    proxy.child = proxy.child;
     Ok(proxy)
 }
 

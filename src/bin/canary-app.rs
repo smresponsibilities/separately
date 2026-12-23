@@ -60,6 +60,14 @@ fn main() {
         };
         let _ = fs::write(dir.join("probe.txt"), format!("{verdict}\n"));
     }
+    if let Ok(p) = std::env::var("CANARY_PROBE_SECRET") {
+        let verdict = if std::path::Path::new(&p).exists() {
+            "FOUND"
+        } else {
+            "ENOENT"
+        };
+        let _ = fs::write(dir.join("secret-probe.txt"), format!("{verdict}\n"));
+    }
     println!(
         "READY pid={} token={token} settings={}",
         std::process::id(),

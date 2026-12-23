@@ -1,5 +1,5 @@
-/// Deterministic, dependency-free badge rendering: a named or #RRGGBB colour
-/// overlaid on a generated app glyph, emitted as a multi-size .ico.
+//! Deterministic, dependency-free badge rendering: a named or #RRGGBB colour
+//! overlaid on a generated app glyph, emitted as a multi-size .ico.
 
 pub const DEFAULT_BADGE: [u8; 3] = [0xe1, 0x1d, 0x48];
 
@@ -33,7 +33,7 @@ fn shade(u: f32, v: f32, base: [u8; 3], badge: [u8; 3]) -> Option<[u8; 3]> {
     let dx = (u - 0.5).abs();
     let dy = (v - 0.5).abs();
     let half = 0.5;
-    let corner = 0.16;
+    let corner = 0.22;
     let inside = if dx <= half - corner || dy <= half - corner {
         dx <= half && dy <= half
     } else {
@@ -84,16 +84,15 @@ fn render(size: u32, badge: [u8; 3]) -> Vec<[u8; 4]> {
                 }
             }
             let idx = (y * size + x) as usize;
-            if hits == 0 {
-                px[idx] = [0, 0, 0, 0];
-            } else {
-                px[idx] = [
-                    (r / hits) as u8,
-                    (g / hits) as u8,
-                    (b / hits) as u8,
-                    (hits * 255 / 16) as u8,
-                ];
-            }
+            px[idx] = match hits {
+                0 => [0, 0, 0, 0],
+                n => [
+                    (r / n) as u8,
+                    (g / n) as u8,
+                    (b / n) as u8,
+                    (n * 255 / 16) as u8,
+                ],
+            };
         }
     }
     px
@@ -119,7 +118,7 @@ fn dib(size: u32, badge: [u8; 3]) -> Vec<u8> {
             out.push(p[3]);
         }
     }
-    let stride = ((size + 31) / 32 * 4) as usize;
+    let stride = (size.div_ceil(32) * 4) as usize;
     let mut mask = vec![0u8; stride * size as usize];
     for y in 0..size {
         let row = (size - 1 - y) as usize;
