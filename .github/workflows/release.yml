@@ -333,6 +333,7 @@ jobs:
           tap="$(brew --repo separately/rehearsal)"
           mkdir -p "$tap/Formula"
           cp "$formula" "$tap/Formula/separately.rb"
+          brew trust separately/rehearsal
           python3 -m http.server 8123 --bind 127.0.0.1 --directory "$PWD/bundle" >/dev/null 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; brew uninstall --force separately >/dev/null 2>&1 || true; brew untap separately/rehearsal >/dev/null 2>&1 || true' EXIT
