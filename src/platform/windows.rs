@@ -151,10 +151,8 @@ fn job_pids(job: HANDLE) -> Vec<u32> {
     unsafe {
         let header = buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST;
         let count = ((*header).NumberOfProcessIdsInList as usize).min(CAP);
-        let list = (buf.as_ptr() as *const u8).add(std::mem::offset_of!(
-            JOBOBJECT_BASIC_PROCESS_ID_LIST,
-            ProcessIdList
-        )) as *const usize;
+        let offset = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+        let list = (buf.as_ptr() as *const u8).add(offset) as *const usize;
         std::slice::from_raw_parts(list, count)
             .iter()
             .map(|pid| *pid as u32)
@@ -215,7 +213,7 @@ fn watcher_loop(job_handle: isize, aumid: &str, icon: &Path, stop: &AtomicBool) 
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
     let job = HANDLE(job_handle as *mut c_void);
     let icon_path = HSTRING::from(icon.to_string_lossy().into_owned());
-    let icon = unsafe {
+    let loaded = unsafe {
         LoadImageW(
             HINSTANCE::default(),
             PCWSTR(icon_path.as_ptr()),
@@ -224,8 +222,8 @@ fn watcher_loop(job_handle: isize, aumid: &str, icon: &Path, stop: &AtomicBool) 
             32,
             LR_LOADFROMFILE,
         )
-    }
-    .ok();
+    };
+    let icon = loaded.ok();
     let mut stamped: HashSet<isize> = HashSet::new();
     while !stop.load(Ordering::Relaxed) {
         let pids = job_pids(job);
@@ -719,7 +717,8 @@ pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Fa
                 .flat_map(|c| c.to_le_bytes())
                 .chain([0u8, 0u8])
                 .collect();
-            unsafe { RegSetValueExW(key, PCWSTR(v.as_ptr()), 0, REG_SZ, Some(bytes.as_slice())) }
+            let pv = PROPVARIANT::from(value);
+            RegSetValueExW(key, PCWSTR(v.as_ptr()), 0, REG_SZ, Some(bytes.as_slice()))
                 .ok()
                 .map_err(|e| format!("SetValue({value}): {e}"))
         };

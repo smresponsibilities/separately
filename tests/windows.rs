@@ -6,10 +6,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "separately-windows-{name}-{}",
-        std::process::id()
-    ));
+    let d = std::env::temp_dir().join(format!("separately-windows-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
@@ -22,6 +19,14 @@ fn call(home: &Path, args: &[&str]) -> Output {
         .env("XDG_DATA_HOME", home)
         .output()
         .unwrap()
+}
+
+fn code(o: &Output) -> i32 {
+    o.status.code().unwrap_or(-1)
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn reg_query(key: &str, value: Option<&str>) -> Output {
@@ -37,49 +42,33 @@ fn reg_query(key: &str, value: Option<&str>) -> Output {
 fn app_user_model_id_key_is_registered_and_removed() {
     let h = tmp("aumid");
     let add = call(&h, &["add", "cursor", "p1"]);
-    assert_eq!(
-        add.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&add.stderr)
-    );
+    assert_eq!(code(&add), 0, "{}", stderr(&add));
     let key = r"HKCU\Software\Classes\AppUserModelId\Separately.cursor.p1";
     let name = reg_query(key, Some("DisplayName"));
-    assert!(
-        name.status.success(),
-        "{}",
-        String::from_utf8_lossy(&name.stderr)
-    );
+    assert!(name.status.success(), "{}", stderr(&name));
     let out = String::from_utf8_lossy(&name.stdout).into_owned();
     assert!(out.contains("Cursor (p1)"), "{out}");
     let icon = reg_query(key, Some("IconUri"));
-    assert!(
-        icon.status.success(),
-        "{}",
-        String::from_utf8_lossy(&icon.stderr)
-    );
+    assert!(icon.status.success(), "{}", stderr(&icon));
     let out = String::from_utf8_lossy(&icon.stdout).into_owned();
     assert!(out.contains("icon.ico"), "{out}");
 
     let rm = call(&h, &["remove", "cursor", "p1", "--purge"]);
-    assert_eq!(
-        rm.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&rm.stderr)
-    );
+    assert_eq!(code(&rm), 0, "{}", stderr(&rm));
     let gone = reg_query(key, None);
-    assert!(!gone.status.success(), "the AppUserModelId key is deleted");
+    assert!(!gone.status.success(), "the key is deleted");
 }
 
 #[test]
 fn stamp_windows_exits_cleanly_with_the_profile() {
     let h = tmp("stamp");
-    assert_eq!(
-        call(&h, &["add", "cursor", "stamp"]).status.code(),
-        Some(0)
-    );
-    let data = h.join("profiles").join("cursor").join("stamp").join("data");
+    let added = call(&h, &["add", "cursor", "stamp"]);
+    assert_eq!(code(&added), 0, "{}", stderr(&added));
+    let data = h
+        .join("profiles")
+        .join("cursor")
+        .join("stamp")
+        .join("data");
     let token = data.join("token.txt");
     let mut run = Command::new(env!("CARGO_BIN_EXE_separately"))
         .args([

@@ -91,8 +91,7 @@ fn invalid_recipe_names_field_and_line() {
         parse_recipe(&valid_text().replace("id: x\n", "id: x\nwindow_stamp: true\n")).unwrap();
     assert!(stamped.window_stamp);
     let bad_stamp =
-        parse_recipe(&valid_text().replace("id: x\n", "id: x\nwindow_stamp: maybe\n"))
-            .unwrap_err();
+        parse_recipe(&valid_text().replace("id: x\n", "id: x\nwindow_stamp: maybe\n")).unwrap_err();
     assert!(matches!(
         bad_stamp,
         Failure::InvalidInput { ref field, line: 3, .. } if field == "window_stamp"

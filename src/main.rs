@@ -238,7 +238,9 @@ fn main() {
                     Ok(mut child) => {
                         let _ = job.assign(child.id());
                         #[cfg(target_os = "windows")]
-                        let window_watch = if recipe.window_stamp || flag(&args, "--stamp-windows") {
+                        let stamping = recipe.window_stamp || flag(&args, "--stamp-windows");
+                        #[cfg(target_os = "windows")]
+                        let window_watch = if stamping {
                             let aumid = format!("Separately.{}.{}", recipe.id, args[2]);
                             let icon = profile_dir(&base, &recipe.id, &args[2]).join("icon.ico");
                             job.watch_windows(&aumid, &icon)
