@@ -176,107 +176,95 @@ fn main() {
                     binary_path.as_deref(),
                 ));
             } else {
-                let exe = match resolve_executable(&recipe, binary_path.as_deref()) {
-                    Ok(p) => p,
-                    Err(f) => fail(f),
-                };
-                let spec = match plan_spec(
-                    &recipe,
-                    &base,
-                    &args[2],
-                    flag(&args, "--sandbox"),
-                    Some(&exe),
-                ) {
-                    Ok(s) => s,
-                    Err(f) => fail(f),
-                };
-                let job = match Job::new() {
-                    Ok(j) => j,
-                    Err(f) => fail(f),
-                };
-                if recipe.oauth_mode == OauthMode::CustomScheme
-                    && !oauth_acknowledged(&base, &args[1], &args[2])
-                    && !flag(&args, "--no-oauth-warn")
-                {
-                    eprintln!("warning: {}", oauth_guidance(&recipe));
-                    let others: Vec<String> = running_profiles(&base, &args[1])
-                        .into_iter()
-                        .filter(|p| p != &args[2])
-                        .collect();
-                    if !others.is_empty() {
+                let result = (|| -> Result<i32, Failure> {
+                    let exe = resolve_executable(&recipe, binary_path.as_deref())?;
+                    let _profile = ProfileRun::acquire(&base, &args[1], &args[2])?;
+                    let spec = plan_spec(
+                        &recipe,
+                        &base,
+                        &args[2],
+                        flag(&args, "--sandbox"),
+                        Some(&exe),
+                    )?;
+                    let job = Job::new()?;
+                    if recipe.oauth_mode == OauthMode::CustomScheme
+                        && !oauth_acknowledged(&base, &args[1], &args[2])
+                        && !flag(&args, "--no-oauth-warn")
+                    {
+                        eprintln!("warning: {}", oauth_guidance(&recipe));
+                        let others: Vec<String> = running_profiles(&base, &args[1])
+                            .into_iter()
+                            .filter(|p| p != &args[2])
+                            .collect();
+                        if !others.is_empty() {
+                            eprintln!(
+                                "note: another {} profile is running: {}",
+                                recipe.name,
+                                others.join(", ")
+                            );
+                        }
                         eprintln!(
-                            "note: another {} profile is running: {}",
-                            recipe.name,
-                            others.join(", ")
+                            "hint: run separately ack-oauth {} {} once signed in",
+                            args[1], args[2]
                         );
                     }
-                    eprintln!(
-                        "hint: run separately ack-oauth {} {} once signed in",
-                        args[1], args[2]
-                    );
-                }
-                if flag(&args, "--ack-oauth") {
-                    let _ = ack_oauth(&base, &args[1], &args[2]);
-                }
-                #[cfg(target_os = "linux")]
-                let mut dbus_proxy: Option<DbusProxy> = None;
-                #[cfg(target_os = "linux")]
-                if flag(&args, "--sandbox") {
-                    if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-                        if !addr.is_empty() {
-                            let socket = dbus_proxy_socket(&base, &args[1], &args[2]);
-                            match start_dbus_proxy(&addr, &socket) {
-                                Ok(p) => dbus_proxy = Some(p),
-                                Err(f) => fail(f),
+                    if flag(&args, "--ack-oauth") {
+                        let _ = ack_oauth(&base, &args[1], &args[2]);
+                    }
+                    #[cfg(target_os = "linux")]
+                    let mut dbus_proxy: Option<DbusProxy> = None;
+                    #[cfg(target_os = "linux")]
+                    if flag(&args, "--sandbox") {
+                        if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+                            if !addr.is_empty() {
+                                let socket = dbus_proxy_socket(&base, &args[1], &args[2]);
+                                dbus_proxy = Some(start_dbus_proxy(&addr, &socket)?);
                             }
                         }
                     }
-                }
-                let mut cmd = Command::new(&spec.program);
-                cmd.args(&spec.args);
-                for (k, v) in &spec.env {
-                    cmd.env(k, v);
-                }
-                match cmd.spawn() {
-                    Ok(mut child) => {
-                        let _ = job.assign(child.id());
-                        #[cfg(target_os = "windows")]
-                        let stamping = recipe.window_stamp || flag(&args, "--stamp-windows");
-                        #[cfg(target_os = "windows")]
-                        let window_watch = if stamping {
-                            let aumid = format!("Separately.{}.{}", recipe.id, args[2]);
-                            let icon = profile_dir(&base, &recipe.id, &args[2]).join("icon.ico");
-                            job.watch_windows(&aumid, &icon)
-                        } else {
-                            None
-                        };
-                        let _ = lock_profile(&base, &args[1], &args[2], std::process::id());
-                        let code = match child.wait() {
-                            Ok(s) => s.code().unwrap_or(1),
-                            Err(e) => {
-                                let _ = unlock_profile(&base, &args[1], &args[2]);
-                                fail(Failure::EnvUnsupported {
-                                    missing: format!("lost track of the launched app: {e}"),
-                                    fix: "check the process state, then re-run".into(),
-                                })
-                            }
-                        };
-                        // The window's icon handle must outlive the app: stop the
-                        // watcher (and destroy the HICON) only once the job is empty.
-                        job.wait_empty();
-                        #[cfg(target_os = "windows")]
-                        if let Some(watch) = window_watch {
-                            watch.stop();
-                        }
-                        #[cfg(target_os = "linux")]
-                        drop(dbus_proxy);
-                        let _ = unlock_profile(&base, &args[1], &args[2]);
-                        exit(code)
+                    let mut cmd = Command::new(&spec.program);
+                    cmd.args(&spec.args);
+                    for (k, v) in &spec.env {
+                        cmd.env(k, v);
                     }
-                    Err(e) => fail(Failure::EnvUnsupported {
-                        missing: format!("could not launch {}: {e}", exe.display()),
-                        fix: "check that the file is executable for this user".into(),
-                    }),
+                    match cmd.spawn() {
+                        Ok(mut child) => {
+                            let _ = job.assign(child.id());
+                            #[cfg(target_os = "windows")]
+                            let stamping = recipe.window_stamp || flag(&args, "--stamp-windows");
+                            #[cfg(target_os = "windows")]
+                            let window_watch = if stamping {
+                                let aumid = format!("Separately.{}.{}", recipe.id, args[2]);
+                                let icon =
+                                    profile_dir(&base, &recipe.id, &args[2]).join("icon.ico");
+                                job.watch_windows(&aumid, &icon)
+                            } else {
+                                None
+                            };
+                            let code = child.wait().map_err(|e| Failure::EnvUnsupported {
+                                missing: format!("lost track of the launched app: {e}"),
+                                fix: "check the process state, then re-run".into(),
+                            });
+                            // The window's icon handle must outlive the app: stop the
+                            // watcher (and destroy the HICON) only once the job is empty.
+                            job.wait_empty();
+                            #[cfg(target_os = "windows")]
+                            if let Some(watch) = window_watch {
+                                watch.stop();
+                            }
+                            #[cfg(target_os = "linux")]
+                            drop(dbus_proxy);
+                            Ok(code?.code().unwrap_or(1))
+                        }
+                        Err(e) => Err(Failure::EnvUnsupported {
+                            missing: format!("could not launch {}: {e}", exe.display()),
+                            fix: "check that the file is executable for this user".into(),
+                        }),
+                    }
+                })();
+                match result {
+                    Ok(code) => exit(code),
+                    Err(failure) => fail(failure),
                 }
             }
         }

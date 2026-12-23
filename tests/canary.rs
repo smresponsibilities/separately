@@ -109,6 +109,26 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let pid1 = fs::read_to_string(root.join("p1").join("data").join("lock")).unwrap();
     let pid2 = fs::read_to_string(root.join("p2").join("data").join("lock")).unwrap();
     assert_ne!(pid1.trim(), pid2.trim(), "both profiles got one pid");
+    let first_owner = fs::read_to_string(root.join("p1/lock")).unwrap();
+    assert_eq!(first_owner.trim(), p1.id().to_string());
+    let duplicate = separately()
+        .args(["run", "cursor", "p1", "--binary-path", &canary_bin])
+        .env("SEPARATELY_HOME", &h)
+        .env("SEPARATELY_APPS_DIR", &apps)
+        .env("CANARY_TOKEN", "must-not-start")
+        .output()
+        .unwrap();
+    assert_eq!(duplicate.status.code(), Some(30), "{duplicate:?}");
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("PROFILE_LOCKED"));
+    assert_eq!(
+        fs::read_to_string(root.join("p1/lock")).unwrap(),
+        first_owner
+    );
+    assert_eq!(fs::read_to_string(&p1_token).unwrap().trim(), "one");
+    assert_eq!(fs::read_to_string(&p2_token).unwrap().trim(), "two");
+    assert!(p1.try_wait().unwrap().is_none());
+    assert!(p2.try_wait().unwrap().is_none());
+
     let purge = separately()
         .args(["remove", "cursor", "p1", "--purge"])
         .env("SEPARATELY_HOME", &h)
@@ -137,4 +157,40 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
     assert!(!root.join("p1").exists());
     assert_eq!(fs::read_to_string(&p2_token).unwrap().trim(), "two");
     assert_eq!(wait_child(&mut p2), 0);
+}
+
+#[test]
+fn failed_vendor_spawn_releases_live_profile_guard() {
+    let h = home("spawn-failure");
+    let apps = h.join("apps");
+    let run = |args: &[&str]| {
+        separately()
+            .args(args)
+            .env("SEPARATELY_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &apps)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["add", "cursor", "p1"]).status.success());
+    let bad = h.join("not-a-binary.exe");
+    fs::write(&bad, b"not a launchable program\n").unwrap();
+    let fail = run(&[
+        "run",
+        "cursor",
+        "p1",
+        "--binary-path",
+        bad.to_str().unwrap(),
+    ]);
+    assert_eq!(fail.status.code(), Some(11), "{fail:?}");
+    assert!(!h.join("profiles/cursor/p1/lock").exists());
+    let good = common::canary_app();
+    let recovery = run(&[
+        "run",
+        "cursor",
+        "p1",
+        "--binary-path",
+        good.to_str().unwrap(),
+    ]);
+    assert_eq!(recovery.status.code(), Some(0), "{recovery:?}");
+    assert!(run(&["remove", "cursor", "p1", "--purge"]).status.success());
 }

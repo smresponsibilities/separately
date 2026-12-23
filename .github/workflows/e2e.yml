@@ -133,9 +133,31 @@ jobs:
       - name: Build and run VS Code E2E
         shell: bash
         run: |
-          cargo build --release --bin separately
+          export SEPARATELY_E2E_RECEIPT="$RUNNER_TEMP/separately-vscode-receipt.json"
+          cargo build --locked --release --bin separately
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a -s "-screen 0 1280x800x24 -ac" dbus-run-session -- env -u XAUTHORITY cargo test --release --test e2e_real_app -- --ignored --nocapture
+            xvfb-run -a -s "-screen 0 1280x800x24 -ac" dbus-run-session -- env -u XAUTHORITY cargo test --locked --release --test e2e_real_app -- --ignored --nocapture
           else
-            cargo test --release --test e2e_real_app -- --ignored --nocapture
+            cargo test --locked --release --test e2e_real_app -- --ignored --nocapture
           fi
+
+      - name: Collect per-lane desktop evidence
+        if: always()
+        shell: bash
+        run: |
+          receipt="$RUNNER_TEMP/separately-vscode-receipt.json"
+          if [ -f "$receipt" ]; then
+            printf '\n### Hosted real-app evidence\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+            cat "$receipt" >> "$GITHUB_STEP_SUMMARY"
+            printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '\nNo desktop receipt: the test did not reach its first checkpoint. See the failing setup step.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload desktop receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vscode-desktop-receipt-${{ runner.os }}
+          path: ${{ runner.temp }}/separately-vscode-receipt.json
+          if-no-files-found: ignore

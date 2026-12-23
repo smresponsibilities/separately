@@ -106,7 +106,7 @@ impl Failure {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
             }
             Failure::ProfileLocked { .. } => {
-                "close the running profile, or remove its stale lockfile, and re-run".into()
+                "close the running profile and re-run; do not delete lifecycle lock files".into()
             }
             Failure::PartialSetupRolledBack { .. } => {
                 "re-run the command; nothing from the failed attempt was kept".into()
@@ -1139,6 +1139,75 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// An OS-owned lock protects launch and removal, even before a launcher has
+/// published its PID. Keep the file outside the profile directory so purge
+/// cannot detach the locked inode from the next launcher.
+fn profile_lifecycle_lock(base: &Path, app: &str, profile: &str) -> Result<fs::File, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let parent = base.join("lifecycle-locks").join(app);
+    let profile_path = profile_dir(base, app, profile);
+    let lock_error = |e: std::io::Error| Failure::PartialSetupRolledBack {
+        step: "profile lifecycle lock".into(),
+        source: e.to_string(),
+    };
+    fs::create_dir_all(&parent).map_err(lock_error)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(profile))
+        .map_err(lock_error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Failure::ProfileLocked {
+            profile: profile_path,
+            pids: locked_pids(base, app, profile),
+        }),
+        Err(fs::TryLockError::Error(e)) => Err(lock_error(e)),
+    }
+}
+
+/// Owns the profile until the app (including its tracked process tree) stops.
+pub struct ProfileRun {
+    base: PathBuf,
+    app: String,
+    profile: String,
+    _lock: fs::File,
+}
+
+impl ProfileRun {
+    pub fn acquire(base: &Path, app: &str, profile: &str) -> Result<Self, Failure> {
+        let lock = profile_lifecycle_lock(base, app, profile)?;
+        if !load_store(base)?.contains_key(&(app.to_string(), profile.to_string())) {
+            return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+        }
+        // Also honor a PID marker left by a running launcher from an older release.
+        let pids = locked_pids(base, app, profile);
+        if !pids.is_empty() {
+            return Err(Failure::ProfileLocked {
+                profile: profile_dir(base, app, profile),
+                pids,
+            });
+        }
+        lock_profile(base, app, profile, std::process::id())?;
+        Ok(Self {
+            base: base.to_path_buf(),
+            app: app.to_string(),
+            profile: profile.to_string(),
+            _lock: lock,
+        })
+    }
+}
+
+impl Drop for ProfileRun {
+    fn drop(&mut self) {
+        // Drop still holds the OS lock. No other new launcher can publish here.
+        let _ = unlock_profile(&self.base, &self.app, &self.profile);
+    }
+}
+
 /// Records that `pid` is using the profile, so purge refuses while it runs.
 pub fn lock_profile(base: &Path, app: &str, profile: &str, pid: u32) -> Result<(), Failure> {
     let dir = profile_dir(base, app, profile);
@@ -1436,6 +1505,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     if !previous.contains_key(&key) {
         return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
     }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
     let dir = profile_dir(base, app, profile);
     if purge {
         purge_guard(base, &dir)?;

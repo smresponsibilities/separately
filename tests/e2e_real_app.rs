@@ -9,6 +9,48 @@ const BETA: &str = "beta";
 const SHAREABLE_SETTINGS: &str = "User/settings.json";
 const SESSION_MARKER: &str = "User/globalStorage/separately-e2e-state.txt";
 
+/// Write after each completed stage so a hosted failure leaves exact partial proof.
+#[derive(Default)]
+struct DesktopReceipt {
+    completed: Vec<&'static str>,
+    window_evidence: [Option<&'static str>; 2],
+}
+
+impl DesktopReceipt {
+    fn record(&mut self, stage: &'static str) {
+        self.completed.push(stage);
+        let Some(path) = std::env::var_os("SEPARATELY_E2E_RECEIPT") else {
+            return;
+        };
+        let version = std::env::var("SEPARATELY_E2E_VSCODE_VERSION").unwrap_or_default();
+        assert!(
+            !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "receipt requires an exact numeric VS Code version"
+        );
+        let evidence = |index: usize| {
+            self.window_evidence[index]
+                .map(|value| format!("{value:?}"))
+                .unwrap_or_else(|| "null".into())
+        };
+        fs::write(
+            path,
+            format!(
+                concat!(
+                    "{{\"schema\":1,\"lane\":\"real-app-hosted\",\"app\":\"vscode\",",
+                    "\"version\":{:?},\"os\":{:?},\"physical_verified\":false,",
+                    "\"completed\":{:?},\"initial_window_evidence\":{},\"reopen_window_evidence\":{}}}\n"
+                ),
+                version,
+                std::env::consts::OS,
+                self.completed,
+                evidence(0),
+                evidence(1),
+            ),
+        )
+        .expect("write staged hosted receipt");
+    }
+}
+
 struct TempTree(PathBuf);
 
 impl TempTree {
@@ -373,6 +415,41 @@ fn log_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("<could not read log: {error}>"))
 }
 
+fn has_new_renderer_log(logs: &Path) -> bool {
+    let children = |path: &Path| {
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    children(logs).into_iter().any(|session| {
+        children(&session).into_iter().any(|window| {
+            window
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("window"))
+                && window.join("renderer.log").is_file()
+        })
+    })
+}
+
+#[test]
+fn stale_or_main_process_logs_cannot_prove_renderer_start() {
+    let tmp = TempTree::new();
+    let logs = tmp.path().join("logs");
+    assert!(!has_new_renderer_log(&logs));
+    let session = logs.join("session");
+    fs::create_dir_all(session.join("window1")).unwrap();
+    fs::write(session.join("main.log"), "").unwrap();
+    assert!(!has_new_renderer_log(&logs));
+    fs::write(session.join("window1/renderer.log"), "").unwrap();
+    assert!(has_new_renderer_log(&logs));
+    fs::rename(&logs, tmp.path().join("logs-previous")).unwrap();
+    assert!(!has_new_renderer_log(&logs));
+}
+
 fn wait_for_app(app: &mut RunningApp, base: &Path) {
     let profile_root = base.join("profiles/vscode").join(&app.profile);
     let state_db = profile_data(base, &app.profile).join("User/globalStorage/state.vscdb");
@@ -385,7 +462,13 @@ fn wait_for_app(app: &mut RunningApp, base: &Path) {
                 log_text(&app.log)
             );
         }
-        if profile_root.join("lock").is_file() && state_db.is_file() {
+        let pid = fs::read_to_string(profile_root.join("lock"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        if pid == Some(app.child.id())
+            && state_db.is_file()
+            && has_new_renderer_log(&profile_data(base, &app.profile).join("logs"))
+        {
             return;
         }
         thread::sleep(Duration::from_millis(100));
@@ -767,7 +850,11 @@ fn describe_linux_display(logs: &[(&str, &Path)]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_two_owned_linux_windows(alpha: &RunningApp, beta: &RunningApp, phase: &str) {
+fn wait_for_two_owned_linux_windows(
+    alpha: &RunningApp,
+    beta: &RunningApp,
+    phase: &str,
+) -> &'static str {
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
         if let (Some((alpha_id, alpha_class)), Some((beta_id, beta_class))) =
@@ -784,7 +871,7 @@ fn wait_for_two_owned_linux_windows(alpha: &RunningApp, beta: &RunningApp, phase
                     "Linux grouping not certified"
                 );
             }
-            return;
+            return grouping;
         }
         thread::sleep(Duration::from_millis(200));
     }
@@ -792,6 +879,79 @@ fn wait_for_two_owned_linux_windows(alpha: &RunningApp, beta: &RunningApp, phase
         "did not find two visible X11 fixture windows owned by the current launchers at {phase}\n{}",
         describe_linux_display(&[("alpha", alpha.log.as_path()), ("beta", beta.log.as_path())])
     );
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_snapshot() -> std::collections::BTreeMap<u32, (char, u32, u64)> {
+    fs::read_dir("/proc")
+        .expect("read /proc for editor teardown")
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let text = fs::read_to_string(entry.path().join("stat")).ok()?;
+            let (_, tail) = text.rsplit_once(") ")?;
+            let mut fields = tail.split_whitespace();
+            let state = fields.next()?.chars().next()?;
+            let parent = fields.next()?.parse().ok()?;
+            let started = fields.nth(17)?.parse().ok()?;
+            Some((pid, (state, parent, started)))
+        })
+        .collect()
+}
+
+/// bwrap can give its editor a separate process group. Parent exit is not
+/// proof the editor is gone. Wait for the originally owned process identities
+/// to exit (a zombie has already released files) and for no live process to
+/// name this disposable profile as its data directory. Do not retry purge.
+fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
+    let _ = base;
+    #[cfg(target_os = "linux")]
+    let owned = {
+        let snapshot = linux_process_snapshot();
+        snapshot
+            .iter()
+            .filter(|(pid, _)| {
+                belongs_to_launcher(**pid, app.child.id(), |pid| {
+                    snapshot.get(&pid).map(|(_, parent, _)| *parent)
+                })
+            })
+            .map(|(pid, (_, _, started))| (*pid, *started))
+            .collect::<Vec<_>>()
+    };
+    app.stop();
+    #[cfg(target_os = "linux")]
+    {
+        let profile_arg = format!(
+            "--user-data-dir={}",
+            profile_data(base, &app.profile).display()
+        );
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let lingering: Vec<_> = linux_process_snapshot()
+                .into_iter()
+                .filter(|(pid, (state, _, started))| {
+                    if matches!(*state, 'Z' | 'X') {
+                        return false;
+                    }
+                    owned.contains(&(*pid, *started))
+                        || fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|data| {
+                            data.split(|byte| *byte == 0)
+                                .any(|arg| arg == profile_arg.as_bytes())
+                        })
+                })
+                .map(|(pid, _)| pid)
+                .collect();
+            if lingering.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "VS Code {} still owns processes after stop: {lingering:?}",
+                app.profile
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -921,6 +1081,8 @@ fn wait_for_distinct_aumid_windows() {
 #[test]
 #[ignore = "downloads and launches the official VS Code desktop app; run only in real-app CI"]
 fn official_vscode_launches_two_isolated_persistent_profiles() {
+    let mut receipt = DesktopReceipt::default();
+    receipt.record("started");
     let base = TempTree::new();
     let xdg = base.path().join("xdg");
     let apps = base.path().join("apps");
@@ -999,6 +1161,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         sentinel
     };
 
+    receipt.record("profiles_and_launchers_created");
     let alpha_log = base.path().join("vscode-alpha.log");
     let beta_log = base.path().join("vscode-beta.log");
     let mut alpha = spawn_vscode(
@@ -1024,7 +1187,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         LaunchOptions {
             sandbox: cfg!(target_os = "linux"),
             stamp_windows: cfg!(target_os = "windows"),
-            via_generated_wrapper: false,
+            via_generated_wrapper: cfg!(target_os = "macos"),
         },
     );
     wait_for_app(&mut alpha, base.path());
@@ -1039,17 +1202,47 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     assert_ne!(read_lock_pid(base.path(), BETA), std::process::id());
 
     #[cfg(windows)]
-    wait_for_distinct_aumid_windows();
+    {
+        wait_for_distinct_aumid_windows();
+        receipt.window_evidence[0] = Some("distinct-aumid-windows");
+    }
     #[cfg(target_os = "linux")]
-    wait_for_two_owned_linux_windows(&alpha, &beta, "launch");
+    {
+        receipt.window_evidence[0] =
+            Some(wait_for_two_owned_linux_windows(&alpha, &beta, "launch"));
+    }
+    receipt.record("both_editors_started");
+    let duplicate = base_command(base.path(), &xdg, &apps)
+        .args(["run", "vscode", ALPHA, "--no-oauth-warn", "--binary-path"])
+        .arg(binary)
+        .output()
+        .expect("try duplicate launch against live official VS Code profile");
+    expect_exit(duplicate, 30, "duplicate live-profile launch");
+    let purge = base_command(base.path(), &xdg, &apps)
+        .args(["remove", "vscode", ALPHA, "--purge"])
+        .output()
+        .expect("try purging live official VS Code profile");
+    expect_exit(purge, 30, "purge live profile");
+    assert_eq!(read_lock_pid(base.path(), ALPHA), alpha.child.id());
+    assert_eq!(read_lock_pid(base.path(), BETA), beta.child.id());
+    assert!(alpha.is_alive() && beta.is_alive());
+    assert_profiles_isolated(base.path());
+    receipt.record("live_duplicate_and_purge_refused");
 
-    alpha.stop();
-    beta.stop();
+    stop_and_wait_for_editor(&mut alpha, base.path());
+    stop_and_wait_for_editor(&mut beta, base.path());
     assert_profiles_isolated(base.path());
     assert_no_host_vscode_config(base.path());
     #[cfg(target_os = "linux")]
     wait_for_no_proxy_processes();
 
+    // The old state DB is intentionally preserved. Archive only generated logs
+    // in this disposable fixture so yesterday's renderer cannot pass reopen.
+    for profile in [ALPHA, BETA] {
+        let data = profile_data(base.path(), profile);
+        fs::rename(data.join("logs"), data.join("logs-before-reopen"))
+            .expect("archive first launch logs");
+    }
     let alpha_restart_log = base.path().join("vscode-alpha-restart.log");
     let beta_restart_log = base.path().join("vscode-beta-restart.log");
     let mut alpha_restarted = spawn_vscode(
@@ -1075,7 +1268,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         LaunchOptions {
             sandbox: cfg!(target_os = "linux"),
             stamp_windows: cfg!(target_os = "windows"),
-            via_generated_wrapper: false,
+            via_generated_wrapper: cfg!(target_os = "macos"),
         },
     );
     wait_for_app(&mut alpha_restarted, base.path());
@@ -1088,12 +1281,22 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         "profiles share one launcher PID after relaunch"
     );
     #[cfg(windows)]
-    wait_for_distinct_aumid_windows();
+    {
+        wait_for_distinct_aumid_windows();
+        receipt.window_evidence[1] = Some("distinct-aumid-windows");
+    }
     #[cfg(target_os = "linux")]
-    wait_for_two_owned_linux_windows(&alpha_restarted, &beta_restarted, "reopen");
+    {
+        receipt.window_evidence[1] = Some(wait_for_two_owned_linux_windows(
+            &alpha_restarted,
+            &beta_restarted,
+            "reopen",
+        ));
+    }
     assert_profiles_isolated(base.path());
-    alpha_restarted.stop();
-    beta_restarted.stop();
+    receipt.record("both_editors_reopened_with_private_state");
+    stop_and_wait_for_editor(&mut alpha_restarted, base.path());
+    stop_and_wait_for_editor(&mut beta_restarted, base.path());
     assert_no_host_vscode_config(base.path());
     #[cfg(target_os = "linux")]
     wait_for_no_proxy_processes();
@@ -1143,4 +1346,5 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     assert_no_host_vscode_config(base.path());
     #[cfg(target_os = "linux")]
     wait_for_no_proxy_processes();
+    receipt.record("closed_profiles_purged_shared_source_preserved");
 }
