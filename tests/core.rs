@@ -189,7 +189,7 @@ fn verification_metadata_is_required_valid_and_consistent() {
     );
     assert_eq!(parsed.verification.last_verified.as_deref(), Some("2026-12"));
 
-    let block = "verification:\\n  tier: untested\\n  verified_os: []\\n  last_verified: null\\n";
+    let block = "verification:\n  tier: untested\n  verified_os: []\n  last_verified: null\n";
     let missing = parse_recipe(&valid_text().replace(block, "")).unwrap_err();
     assert!(matches!(missing, Failure::InvalidInput { ref field, .. } if field == "verification"));
     let bad_tier = parse_recipe(&valid_text().replace("tier: untested", "tier: manual")).unwrap_err();

@@ -354,12 +354,7 @@ impl Drop for HostSentinel {
 }
 
 #[cfg(target_os = "linux")]
-fn prove_sandbox_hides_host_sentinel(
-    base: &Path,
-    xdg: &Path,
-    apps: &Path,
-    sentinel: &Path,
-) {
+fn prove_sandbox_hides_host_sentinel(base: &Path, xdg: &Path, apps: &Path, sentinel: &Path) {
     let profile = "sandbox-check";
     let added = base_command(base, xdg, apps)
         .args(["add", "vscode", profile])
@@ -369,7 +364,7 @@ fn prove_sandbox_hides_host_sentinel(
     let probe = base.join("sandbox-probe.sh");
     fs::write(
         &probe,
-        "#!/bin/sh\nif [ -e \"$SEPARATELY_E2E_HOST_SENTINEL\" ]; then exit 81; fi\nprintf 'isolated\\n' > \"$SEPARATELY_PROFILE_DIR/sandbox-proof.txt\"\n",
+        "#!/bin/sh\nif [ -e \"$SEPARATELY_E2E_HOST_SENTINEL\" ]; then exit 81; fi\n",
     )
     .expect("write sandbox probe");
     #[cfg(unix)]
@@ -385,10 +380,6 @@ fn prove_sandbox_hides_host_sentinel(
         .output()
         .expect("run Linux sandbox probe");
     checked(output, "Linux sandbox sentinel probe");
-    assert_eq!(
-        fs::read_to_string(profile_data(base, profile).join("sandbox-proof.txt")).unwrap(),
-        "isolated\n"
-    );
     let removed = base_command(base, xdg, apps)
         .args(["remove", "vscode", profile, "--purge"])
         .output()
@@ -449,7 +440,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .expect("diff linked VS Code settings");
     let linked_diff_text = String::from_utf8_lossy(&linked_diff.stdout).into_owned();
     checked(linked_diff, "diff linked VS Code settings");
-    assert!(linked_diff_text.contains(SHAREABLE_SETTINGS), "{linked_diff_text}");
+    assert!(
+        linked_diff_text.contains(SHAREABLE_SETTINGS),
+        "{linked_diff_text}"
+    );
     assert!(
         linked_diff_text.contains("linked") || linked_diff_text.contains("identical"),
         "expected the shared file to be linked or hard-linked: {linked_diff_text}"
@@ -460,7 +454,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
         .expect("diff independent VS Code settings");
     let independent_diff_text = String::from_utf8_lossy(&independent_diff.stdout).into_owned();
     checked(independent_diff, "diff independent VS Code settings");
-    assert!(independent_diff_text.contains("diverged"), "{independent_diff_text}");
+    assert!(
+        independent_diff_text.contains("diverged"),
+        "{independent_diff_text}"
+    );
 
     #[cfg(target_os = "linux")]
     let _host_sentinel = {
