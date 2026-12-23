@@ -1,6 +1,6 @@
 # Separately
 
-Run the same desktop app twice with separate logins and taskbar icons on Windows, Linux, and macOS. Open-source, recipe-driven.
+Run the same desktop app twice with separate logins on Windows, Linux, and macOS. Taskbar separation depends on the app and platform. Open-source, recipe-driven.
 
 Separately is a CLI-first profile launcher: it launches the installed binary with an isolated profile directory described by an auditable YAML recipe. No account, no telemetry, no subscription. App names are used nominatively for recipes; no affiliation with those apps.
 
@@ -10,9 +10,9 @@ Play/project page: https://shivammahajan.com/separately/
 
 | OS | Launcher | Status |
 |---|---|---|
-| Linux | `.desktop` entry with unique `StartupWMClass`, badged SVG icon, optional bubblewrap wrapping (`--sandbox`, command construction unit-tested) | Implemented (recipes untested on real installs) |
+| Linux | `.desktop` entry with unique `StartupWMClass`, badged SVG icon, optional bubblewrap wrapping (`--sandbox`, command construction unit-tested) | Launcher artifacts implemented; stock VS Code keeps a shared X11 class and separate taskbar grouping is not supported |
 | macOS | Wrapper `.app` bundle with distinct bundle id | Experimental / untested |
-| Windows | `.bat` launcher script | Experimental — distinct taskbar AppUserModelID separation is planned, not yet verified |
+| Windows | Per-profile `.lnk` and AppUserModelID registration, with optional live-window stamping | Experimental; physical taskbar verification remains separate |
 
 Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. All begin at `untested`; VS Code may advance to `ci_real_app` only after its official portable-app E2E passes on Windows, Linux, and macOS. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
 

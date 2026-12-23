@@ -615,23 +615,116 @@ fn reads_class_not_instance_and_rejects_missing_x11_properties() {
 }
 
 #[cfg(target_os = "linux")]
-fn windows_for_class(class_name: &str) -> Vec<(u64, String)> {
-    let pattern = format!("^{class_name}$");
+fn process_parent(stat: &str) -> Option<u32> {
+    // /proc/PID/stat places the command name in parentheses, and that name
+    // itself may contain whitespace and closing parentheses.
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn belongs_to_launcher(mut pid: u32, launcher: u32, parent: impl Fn(u32) -> Option<u32>) -> bool {
+    for _ in 0..64 {
+        if pid < 2 {
+            return false;
+        }
+        if pid == launcher {
+            return true;
+        }
+        let Some(next) = parent(pid) else {
+            return false;
+        };
+        pid = next;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn window_pid(properties: &str) -> Option<u32> {
+    properties.lines().find_map(|line| {
+        let pid: u32 = line.strip_prefix("_NET_WM_PID = ")?.trim().parse().ok()?;
+        (pid > 1).then_some(pid)
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rejects_an_unowned_window_even_with_the_right_profile_title() {
+    assert_eq!(process_parent("42 (code ) alpha) S 31 0"), Some(31));
+    assert_eq!(process_parent("42 (incomplete)"), None);
+    assert_eq!(
+        window_pid(
+            "_NET_WM_PID = 42
+"
+        ),
+        Some(42)
+    );
+    assert_eq!(window_pid("_NET_WM_PID = 0"), None);
+    assert_eq!(window_pid("_NET_WM_PID: not found."), None);
+    let parent = |pid| match pid {
+        42 => Some(31),
+        31 => Some(20),
+        20 => Some(1),
+        _ => None,
+    };
+    assert!(belongs_to_launcher(42, 20, parent));
+    assert!(!belongs_to_launcher(42, 21, parent));
+    assert!(!belongs_to_launcher(42, 21, Some)); // bogus cycle fails closed
+}
+
+#[cfg(target_os = "linux")]
+fn owned_editor_window(app: &RunningApp) -> Option<(u64, Option<String>)> {
+    let title = format!("^separately-e2e-{}$", app.profile);
     let output = Command::new("xdotool")
-        .args(["search", "--onlyvisible", "--class", pattern.as_str()])
+        .args(["search", "--onlyvisible", "--name", &title])
         .output()
-        .expect("search visible X11 windows");
+        .expect("search visible X11 editor windows by fixture title");
     if !output.status.success() {
-        return vec![];
+        return None;
     }
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|window| {
+        .find_map(|window| {
             let id = window.parse().ok()?;
-            let class = x11_window_class(window)?;
-            (class == class_name).then_some((id, class))
+            let output = Command::new("xprop")
+                .args(["-id", window, "-notype", "_NET_WM_PID", "WM_CLASS"])
+                .output()
+                .expect("read the X11 editor's owner and class");
+            if !output.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let pid = window_pid(&text)?;
+            let own = belongs_to_launcher(pid, app.child.id(), |pid| {
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                process_parent(&stat)
+            });
+            let class = text.lines().find_map(wm_class).map(str::to_owned);
+            own.then_some((id, class))
         })
-        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn grouping_receipt(alpha: Option<&str>, beta: Option<&str>) -> &'static str {
+    match (alpha, beta) {
+        (Some(alpha), Some(beta)) if alpha == beta => "unsupported-shared-class",
+        (Some(_), Some(_)) => "distinct-x11-classes",
+        _ => "unverified-no-class",
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_class_never_certifies_linux_grouping() {
+    assert_eq!(
+        grouping_receipt(Some("code"), Some("code")),
+        "unsupported-shared-class"
+    );
+    assert_eq!(grouping_receipt(None, Some("code")), "unverified-no-class");
+    assert_eq!(
+        grouping_receipt(Some("alpha"), Some("beta")),
+        "distinct-x11-classes"
+    );
 }
 
 /// One line per distinct WM_CLASS the display is showing, plus the tail of each
@@ -674,26 +767,30 @@ fn describe_linux_display(logs: &[(&str, &Path)]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_linux_window_classes(logs: &[(&str, &Path)]) {
-    let expected_alpha = format!("separately-vscode-{ALPHA}");
-    let expected_beta = format!("separately-vscode-{BETA}");
+fn wait_for_two_owned_linux_windows(alpha: &RunningApp, beta: &RunningApp, phase: &str) {
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
-        let alpha = windows_for_class(&expected_alpha);
-        let beta = windows_for_class(&expected_beta);
         if let (Some((alpha_id, alpha_class)), Some((beta_id, beta_class))) =
-            (alpha.first(), beta.first())
+            (owned_editor_window(alpha), owned_editor_window(beta))
         {
             assert_ne!(alpha_id, beta_id, "profiles share one X11 window");
-            assert_eq!(alpha_class, &expected_alpha);
-            assert_eq!(beta_class, &expected_beta);
+            let grouping = grouping_receipt(alpha_class.as_deref(), beta_class.as_deref());
+            println!(
+                "VS Code Linux {phase}: profile_windows=2, linux_x11_grouping={grouping}, classes={alpha_class:?}/{beta_class:?}"
+            );
+            if std::env::var_os("SEPARATELY_E2E_REQUIRE_DISTINCT_X11_CLASSES").is_some() {
+                assert_eq!(
+                    grouping, "distinct-x11-classes",
+                    "Linux grouping not certified"
+                );
+            }
             return;
         }
         thread::sleep(Duration::from_millis(200));
     }
     panic!(
-        "did not find distinct visible X11 windows for {expected_alpha} and {expected_beta}\n{}",
-        describe_linux_display(logs)
+        "did not find two visible X11 fixture windows owned by the current launchers at {phase}\n{}",
+        describe_linux_display(&[("alpha", alpha.log.as_path()), ("beta", beta.log.as_path())])
     );
 }
 
@@ -944,10 +1041,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(windows)]
     wait_for_distinct_aumid_windows();
     #[cfg(target_os = "linux")]
-    let profile_logs: [(&str, &Path); 2] =
-        [("alpha", alpha_log.as_path()), ("beta", beta_log.as_path())];
-    #[cfg(target_os = "linux")]
-    wait_for_linux_window_classes(&profile_logs);
+    wait_for_two_owned_linux_windows(&alpha, &beta, "launch");
 
     alpha.stop();
     beta.stop();
@@ -996,10 +1090,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(windows)]
     wait_for_distinct_aumid_windows();
     #[cfg(target_os = "linux")]
-    wait_for_linux_window_classes(&[
-        ("alpha restart", alpha_restart_log.as_path()),
-        ("beta restart", beta_restart_log.as_path()),
-    ]);
+    wait_for_two_owned_linux_windows(&alpha_restarted, &beta_restarted, "reopen");
     assert_profiles_isolated(base.path());
     alpha_restarted.stop();
     beta_restarted.stop();

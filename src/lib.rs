@@ -1603,20 +1603,11 @@ pub fn build_command(
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         args.push(format!("--class=separately-{}-{}", recipe.id, profile));
     }
-    let mut env: BTreeMap<String, String> = recipe
+    let env: Vec<(String, String)> = recipe
         .env
         .iter()
         .map(|(k, v)| (k.clone(), fill(v)))
         .collect();
-    if os_key() == "linux" && recipe.id == "vscode" {
-        // Stock portable VS Code uses Electron's desktop name for X11 WM_CLASS
-        // and Wayland app_id; the Chromium --class argument alone is ignored.
-        env.insert(
-            "CHROME_DESKTOP".into(),
-            format!("separately-{}-{}.desktop", recipe.id, profile),
-        );
-    }
-    let env = env.into_iter().collect();
     if sandbox {
         if os_key() != "linux" {
             return Err(Failure::EnvUnsupported {

@@ -20,7 +20,7 @@ env:
   HOME: "{profile_dir}"
   USERPROFILE: "{profile_dir}"
 shareable_paths: [extensions, snippets, User/settings.json]
-caveats: [Integrated terminals inherit the profile home rather than the login home, Not yet verified on physical hardware]
+caveats: [Integrated terminals inherit the profile home rather than the login home, Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported), Not yet verified on physical hardware]
 
 verification:
   tier: untested
