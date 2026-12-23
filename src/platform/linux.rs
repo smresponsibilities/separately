@@ -17,11 +17,7 @@ pub fn job_assign(_state: &JobState, _pid: u32) -> Result<(), Failure> {
 
 pub fn job_wait(_state: &JobState) {}
 
-pub fn watch_windows(
-    _state: &JobState,
-    _aumid: &str,
-    _icon: &Path,
-) -> Option<super::WindowWatch> {
+pub fn watch_windows(_state: &JobState, _aumid: &str, _icon: &Path) -> Option<super::WindowWatch> {
     None
 }
 
