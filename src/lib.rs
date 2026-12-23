@@ -9,7 +9,7 @@ mod badge;
 mod platform;
 
 pub use badge::{badge_colour, badged_ico, badged_png, DEFAULT_BADGE};
-pub use platform::Job;
+pub use platform::{preflight_sandbox, Job};
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
