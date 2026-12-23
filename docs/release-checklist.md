@@ -1,0 +1,164 @@
+# SEP-043 — Release checklist
+
+This is the release runbook for Separately. It covers the 10-minute physical
+acceptance matrix before tagging, SignPath Foundation OSS code-signing
+onboarding, and the exact tag-and-release sequence.
+
+## 1. Pre-tag: 10-minute physical acceptance matrix
+
+Run this on real machines before creating a `v*.*.*` tag. Recipes are honest
+about being `untested` until they pass here; flip a recipe to `tested` only when
+its row passes and the caveats are updated.
+
+### Windows 11
+
+Install [Cursor](https://cursor.com), [Discord](https://discord.com), and
+Claude Desktop (MSIX build from the Microsoft Store or the official `claude.ai`
+installer). On each row, run `separately add <app> work`, launch two profiles
+with `separately run <app> work` and `separately run <app> home`, sign in to two
+different accounts, and confirm separate data directories, separate taskbar
+buttons/icons, and that closing one profile leaves the other running.
+
+| App | Check | Pass criteria |
+| --- | --- | --- |
+| Cursor | `run` with `--user-data-dir` isolation, sign in twice | Two accounts stay signed in independently; two taskbar buttons with distinct profile badges; `separately diff cursor work` reports only changed shared files |
+| Discord | `run` with `--user-data-dir` isolation, sign in twice | Two accounts stay signed in independently; updater does not clobber the second profile; two taskbar buttons |
+| Claude Desktop (MSIX) | `run --stamp-windows` (or a recipe with `window_stamp: true`), sign in twice | Two windows carry the profile AUMID/icon; closing the first profile tears down its window within 1 s. **Job Object question:** run `separately run claude-desktop work --stamp-windows` while a second `home` profile is alive, then check whether the Claude MSIX process is still a member of the profile's Job Object (`QueryInformationJobObject(JobObjectBasicProcessIdList)` or inspect the window button after the launcher exits). If the MSIX process escaped the job, its taskbar button falls back to the default identity: record that result and only then add command-line window matching to the SEP-014 stamper |
+
+Also confirm on Windows:
+
+- `separately --version`, `separately list`, and `separately doctor` exit `0`.
+- A `.lnk` shortcut created by `add` has `Separately.<app>.<profile>` as its
+  `PKEY_AppUserModel_ID` and `HKCU\Software\Classes\AppUserModelId\Separately.<app>.<profile>`
+  contains `DisplayName` and `IconUri`; `remove --purge` deletes the key.
+- `separately run <app> work --stamp-windows` with `canary-app` exits cleanly
+  and `remove --purge` removes the profile dir, shortcut and registry key.
+
+### Linux (Wayland)
+
+Use a Wayland session (GNOME 45+, KDE Plasma 6, or Sway) with
+`bubblewrap`, `xdg-dbus-proxy`, `desktop-file-utils`, `dbus` installed.
+
+| App | Check | Pass criteria |
+| --- | --- | --- |
+| Cursor | `add`, `run` (flag-only) and `run --sandbox` | Two windows open with separate user-data dirs; `--sandbox` hides `$HOME/.ssh` (`ENOENT`), the profile data dir is visible, and the app opens through the filtered D-Bus portal |
+| Discord | `run --sandbox`, sign in twice | Sign-in completes through the host browser; the two profiles stay signed in independently; notification/portal access works; `doctor` exits `0` |
+| Claude Desktop | `run --sandbox`, sign in twice | Claude opens its browser sign-in via the host default browser (`oauth_mode: custom-scheme`); no real `~/.config` leaks into the sandbox; taskbar/dock shows two entries (`StartupWMClass=separately-claude-desktop-<profile>`) |
+
+Also confirm on Linux:
+
+- `separately doctor` exits `0` on a normal desktop; with `bwrap` missing it
+  exits `11` and names the distro fix.
+- `separately run cursor work --sandbox --dry-run` shows the `bwrap` argv with
+  `--tmpfs` masks and the profile bind.
+- `xdg-dbus-proxy` dies with the app; a linked config file under `/home`
+  survives a restart and a deleted source does not make `bwrap` abort.
+
+### macOS (optional smoke, complements CI)
+
+On a Mac, run `separately add cursor work`, open
+`~/Applications/Separately/Cursor (work).app`, sign in to a second account, and
+confirm two Dock icons; run `separately remove cursor work` and confirm the
+wrapper is removed. Check a Mac App Store build (with
+`Contents/_MASReceipt/receipt`) is refused with exit `20`.
+
+### macOS MSIX note
+
+The Claude Desktop MSIX result on physical Windows 11 is the only item still
+pending for SEP-014: keep the observation in `ROADMAP.md`; only extend the
+window stamper with command-line process matching if the MSIX process actually
+escapes the Job Object and drops its taskbar identity.
+
+## 2. SignPath Foundation OSS code-signing onboarding
+
+SmartScreen trust for the Windows `.exe`/`.zip` comes from Authenticode
+signing. Separately is set up for the free
+[SignPath Foundation](https://signpath.org/) OSS program.
+
+1. Apply at <https://signpath.org/apply> with the repository
+   `smresponsibilities/separately`, the MIT license, and the GitHub Actions
+   workflow `.github/workflows/release.yml` as the build source.
+2. After approval, install the **SignPath GitHub App** on the repository and
+   add the secrets `SIGNPATH_API_TOKEN` and `SIGNPATH_ORGANIZATION_ID` to the
+   repository (Settings → Secrets and variables → Actions).
+3. Create a SignPath project for `separately` with a `release-signing` policy
+   and the artifact configuration matching the release asset
+   `separately-v*-x86_64-pc-windows-msvc.zip` (or the unpacked
+   `separately.exe`). Signing must happen on the Windows build after
+   `cargo build --release` and before `Compress-Archive`, using the official
+   `signpath/github-action-submit-signing-request` action with
+   `wait-for-completion: true`.
+4. Verify every signature with
+   `Get-AuthenticodeSignature separately.exe` (Status `Valid`, signer
+   `SignPath Foundation`) in the release workflow and keep the certificate
+   subject in the release notes.
+5. SmartScreen reputation builds over time; do not announce a release until the
+   signed binary has been downloaded and run a few times from a clean Windows
+   11 VM. WinGet/Scoop manifests may be submitted before reputation fully
+   settles, but keep the signature valid on every published asset.
+6. Never sign locally with a self-signed certificate for releases; unsigned
+   builds stay rehearsal-only.
+
+## 3. Tag-and-release sequence
+
+1. Make sure `main` is green on all four checks (`fmt`, `ubuntu-latest`,
+   `windows-latest`, `macos-latest`) and that the physical acceptance matrix
+   above is recorded in the PR/issue notes.
+2. Run the release rehearsal from `main` (or the release PR branch) with
+   **Actions → release → Run workflow** (`rehearsal: true`, `version: 0.3.0`).
+   Confirm in the `assemble` job summary:
+   - `targets_complete: true` (all four targets: Windows x64 zip, Linux x64
+     tar.gz + deb, macOS arm64 tar.gz, macOS x64 tar.gz);
+   - every target's stripped binary is under 10 MB;
+   - `sbom.cdx.json` is CycloneDX `1.6`;
+   - license evidence passed for every locked runtime dependency;
+   - `validate-homebrew`, `validate-scoop`, and `validate-winget` passed
+     (an expected non-fatal WinGet warning code `0x8A150028` is allowlisted
+     only by message).
+   Re-run any target that a runner capacity drop cancelled before retrying the
+   rehearsal.
+3. Bump the version in `Cargo.toml` (or let the release workflow stamp it from
+   the tag; the tag is authoritative), run `cargo fmt --all -- --check`,
+   `cargo clippy --workspace --all-targets -- -D warnings`,
+   `cargo test --workspace`, and `cargo run --quiet -- docs-gen --check --out .`.
+4. Update `docs/generated/compatibility.md` and `site/separately/` with
+   `separately docs-gen --out .` if recipes changed, and commit the result.
+5. Tag and push from a clean `main`:
+   ```sh
+   git switch main
+   git pull
+   git tag -a v0.3.0 -m "Separately v0.3.0"
+   git push origin v0.3.0
+   ```
+6. Watch the `release` workflow triggered by the tag. On a tag release the
+   `assemble` job fails closed if `targets_complete != true`, so a missing
+   macOS runner never publishes a partial release. Verify the published GitHub
+   Release contains exactly:
+   - `separately-v0.3.0-x86_64-pc-windows-msvc.zip`
+   - `separately-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`
+   - `separately-v0.3.0-x86_64-unknown-linux-gnu.deb`
+   - `separately-v0.3.0-aarch64-apple-darwin.tar.gz`
+   - `separately-v0.3.0-x86_64-apple-darwin.tar.gz`
+   - `SHA256SUMS.txt` (LF)
+   - `sbom.cdx.json` (CycloneDX 1.6)
+7. Render and publish the package-manager manifests from the tagged release:
+   ```sh
+   version=0.3.0
+   # Render from the tagged SHA256SUMS.txt into packaging/rendered/
+   bash packaging/render.sh "$version" dist/SHA256SUMS.txt packaging/rendered
+   ```
+   - **WinGet:** submit `packaging/rendered/winget/` to
+     `microsoft/winget-pkgs` under `manifests/s/smresponsibilities/Separately/<version>/`.
+   - **Scoop:** update the `separately` bucket manifest with
+     `packaging/rendered/scoop/separately.json`.
+   - **Homebrew:** update the tap formula with
+     `packaging/rendered/homebrew/separately.rb`.
+   - **AUR:** update `PKGBUILD` from `packaging/rendered/aur/PKGBUILD` and
+     regenerate `.SRCINFO`.
+8. Verify the release from a clean machine: download `SHA256SUMS.txt`,
+   check every asset hash, extract the archive for the OS, run
+   `separately --version`, `separately doctor`, and
+   `separately docs-gen --check --out <checkout>`.
+9. Announce with the release notes, SHA-256 checksums, SBOM link, and the
+   signed Windows binary. Post-release, record any physical-test findings in
+   `ROADMAP.md` and open follow-up PRs rather than editing a published tag.

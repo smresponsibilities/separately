@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,7 +17,7 @@ fn separately() -> Command {
 }
 
 fn canary() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_canary-app"))
+    Command::new(common::canary_app())
 }
 
 fn wait_for(path: &Path, secs: u64) {
@@ -78,9 +80,9 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let canary_bin = env!("CARGO_BIN_EXE_canary-app");
+    let canary_bin = common::canary_app().to_string_lossy().into_owned();
     let mut p1 = separately()
-        .args(["run", "cursor", "p1", "--binary-path", canary_bin])
+        .args(["run", "cursor", "p1", "--binary-path", canary_bin.as_str()])
         .env("SEPARATELY_HOME", &h)
         .env("SEPARATELY_APPS_DIR", &apps)
         .env("CANARY_TOKEN", "one")
@@ -89,7 +91,7 @@ fn two_profiles_run_concurrently_and_purge_respects_locks() {
         .spawn()
         .unwrap();
     let mut p2 = separately()
-        .args(["run", "cursor", "p2", "--binary-path", canary_bin])
+        .args(["run", "cursor", "p2", "--binary-path", canary_bin.as_str()])
         .env("SEPARATELY_HOME", &h)
         .env("SEPARATELY_APPS_DIR", &apps)
         .env("CANARY_TOKEN", "two")

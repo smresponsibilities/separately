@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -129,7 +131,8 @@ fn oauth_guardrails_warn_and_acknowledge() {
     assert!(text.contains("cursor://"), "{text}");
     assert!(text.contains("\"oauth_guidance\":"), "{text}");
 
-    let canary = env!("CARGO_BIN_EXE_canary-app");
+    let canary_bin = common::canary_app().to_string_lossy().into_owned();
+    let canary = canary_bin.as_str();
     let run = call(&h, &["run", "cursor", "p1", "--binary-path", canary]);
     assert_eq!(code(&run), 0);
     let warn = String::from_utf8_lossy(&run.stderr).into_owned();

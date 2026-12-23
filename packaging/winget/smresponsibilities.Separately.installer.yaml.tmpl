@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: smresponsibilities.Separately
+PackageVersion: {{VERSION}}
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: separately.exe
+    PortableCommandAlias: separately
+Installers:
+  - Architecture: x64
+    InstallerUrl: {{BASE_URL}}/separately-v{{VERSION}}-x86_64-pc-windows-msvc.zip
+    InstallerSha256: {{SHA256_WINDOWS_X64}}
+ManifestType: installer
+ManifestVersion: 1.6.0

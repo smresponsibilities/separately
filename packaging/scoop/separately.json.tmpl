@@ -1,0 +1,23 @@
+{
+  "version": "{{VERSION}}",
+  "description": "Run the same desktop app twice with separate logins, data directories and taskbar identities.",
+  "homepage": "https://shivammahajan.com/separately/",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "{{BASE_URL}}/separately-v{{VERSION}}-x86_64-pc-windows-msvc.zip",
+      "hash": "{{SHA256_WINDOWS_X64}}",
+      "bin": "separately.exe"
+    }
+  },
+  "checkver": {
+    "github": "https://github.com/smresponsibilities/separately"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/smresponsibilities/separately/releases/download/v$version/separately-v$version-x86_64-pc-windows-msvc.zip"
+      }
+    }
+  }
+}

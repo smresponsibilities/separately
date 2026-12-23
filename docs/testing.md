@@ -11,7 +11,7 @@ Proprietary apps (Discord, Claude, Cursor) cannot be bundled or logged into insi
 
 ## Layer 2 — Canary app integration harness (in CI)
 
-`src/bin/canary-app.rs` is a small fixture binary (it ships beside `separately` and behaves like a real desktop app on all three runners):
+`fixtures/canary-app` is a small `publish = false` workspace fixture binary (tests locate it beside `separately` in the target profile directory and it behaves like a real desktop app on all three runners):
 
 - Takes `--user-data-dir <dir>` (required) and optional `--token` / `--hold-ms` (env `CANARY_TOKEN` / `CANARY_HOLD_MS` as fallback), and holds a **single-instance lockfile** inside the data dir. A second launch with the same data dir prints `LOCK_COLLISION` and exits `1`.
 - Writes `token.txt` (the sentinel: `one` vs `two`) into its isolated data dir and echoes `settings.json` on its `READY` line.

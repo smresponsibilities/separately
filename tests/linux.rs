@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use separately::*;
 use std::fs;
 use std::path::PathBuf;
@@ -137,13 +139,14 @@ fn sandbox_hides_real_paths_and_shows_the_profile() {
         String::from_utf8_lossy(&add.stderr)
     );
     let secret = real.join(".ssh").join("canary_secret");
+    let canary_bin = common::canary_app().to_string_lossy().into_owned();
     let run = Command::new(env!("CARGO_BIN_EXE_separately"))
         .args([
             "run",
             "cursor",
             "p1",
             "--binary-path",
-            env!("CARGO_BIN_EXE_canary-app"),
+            canary_bin.as_str(),
             "--sandbox",
         ])
         .env("SEPARATELY_HOME", &home)
@@ -244,13 +247,14 @@ fn sandbox_keeps_a_linked_home_file_and_hides_its_sibling() {
     );
     let settings = source.join("settings.json");
     let secret = source.join("secret.txt");
+    let canary_bin = common::canary_app().to_string_lossy().into_owned();
     let run = Command::new(env!("CARGO_BIN_EXE_separately"))
         .args([
             "run",
             "cursor",
             "p1",
             "--binary-path",
-            env!("CARGO_BIN_EXE_canary-app"),
+            canary_bin.as_str(),
             "--sandbox",
         ])
         .env("SEPARATELY_HOME", &base)
@@ -285,7 +289,7 @@ fn sandbox_keeps_a_linked_home_file_and_hides_its_sibling() {
             "cursor",
             "p1",
             "--binary-path",
-            env!("CARGO_BIN_EXE_canary-app"),
+            canary_bin.as_str(),
             "--sandbox",
         ])
         .env("SEPARATELY_HOME", &base)
