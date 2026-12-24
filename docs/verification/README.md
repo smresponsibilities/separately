@@ -15,6 +15,37 @@ Record one entry per app and OS. Keep exact third-party app versions here, never
 - Evidence: <log, screenshot, or issue/PR link>
 ```
 
+## Windows 11 release and tray record
+
+For the pre-release hardware pass, create `windows-11-YYYY-MM-DD.md` with the
+host/tray results below, then add a separate app-and-OS entry above for each
+recipe that actually passed. A failed, unavailable, or uninstalled app stays at
+its existing verification tier.
+
+```markdown
+## Windows 11 release and tray — YYYY-MM-DD
+- OS edition, build, and architecture:
+- Release zip source and SHA-256:
+- SmartScreen/Defender prompt and outcome:
+- `separately --version` / `separately doctor`:
+- Tray binary tested (release zip or local build):
+- Tray menu, outside-click dismissal, Create, Launch, Purge, Quit:
+- Running/stopped state and disk-usage updates:
+- Idle WorkingSet64 after 5 seconds (MB; gate is under 30 MB):
+- Idle PrivateMemorySize64 after 5 seconds (MB):
+- Evidence links or file paths:
+
+## App results
+- VS Code version; pin/relaunch, account/settings separation, link/diff, purge:
+- Cursor version and result, or not installed/untested:
+- Discord version and result, or not installed/untested:
+- Claude Desktop version/build (MSIX or installer):
+- Claude MSIX Job Object containment and stamped AUMID/icon after launcher exit:
+- OAuth first-run warning and `ack-oauth` result:
+- Failures, follow-up patches, and retest results:
+- Apps that passed and may be promoted to `physical_verified`:
+```
+
 The four tiers are `untested` (no evidence; `verified_os: []`, `last_verified: null`), `ci_canary` (canary integration passed in CI), `ci_real_app` (real-app E2E passed in CI), and `physical_verified` (the physical checklist passed with this evidence recorded). CI may advance a recipe through `ci_canary` and `ci_real_app`, but never to `physical_verified`.
 
 ## Hosted VS Code journey receipt

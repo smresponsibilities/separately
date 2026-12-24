@@ -225,7 +225,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash packaging/render.sh "${{ needs.meta.outputs.version }}" dist/SHA256SUMS.txt dist/packaging
+          if [ "${{ steps.plan.outputs.targets_complete }}" = "true" ]; then
+            bash packaging/render.sh "${{ needs.meta.outputs.version }}" dist/SHA256SUMS.txt dist/packaging --strict
+          else
+            bash packaging/render.sh "${{ needs.meta.outputs.version }}" dist/SHA256SUMS.txt dist/packaging
+          fi
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - name: Validate license evidence and prepare SBOM
@@ -287,6 +291,10 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.meta.outputs.version }}"
+          if [ "${{ needs.meta.outputs.rehearsal }}" = "true" ] && [ "${{ needs.assemble.outputs.targets_complete }}" != "true" ]; then
+            echo "Homebrew validation skipped: release bundle is partial (targets_complete=${{ needs.assemble.outputs.targets_complete }}; formula has missing sha256 values)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           archive="$PWD/bundle/separately-v${version}-x86_64-unknown-linux-gnu.tar.gz"
           if [ ! -f "$archive" ]; then
             if [ "${{ needs.meta.outputs.rehearsal }}" = "true" ]; then
@@ -297,7 +305,7 @@ jobs:
             exit 1
           fi
           test -f bundle/SHA256SUMS.txt
-          bash packaging/render.sh "$version" bundle/SHA256SUMS.txt rendered http://127.0.0.1:8123
+          bash packaging/render.sh "$version" bundle/SHA256SUMS.txt rendered http://127.0.0.1:8123 --strict
           formula="$PWD/rendered/homebrew/separately.rb"
           if ! command -v brew >/dev/null 2>&1; then
             for p in /home/linuxbrew/.linuxbrew/bin/brew /opt/homebrew/bin/brew /usr/local/bin/brew; do
@@ -344,6 +352,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = "${{ needs.meta.outputs.version }}"
+          if ("${{ needs.meta.outputs.rehearsal }}" -eq "true" -and "${{ needs.assemble.outputs.targets_complete }}" -ne "true") {
+            Add-Content $env:GITHUB_STEP_SUMMARY "Scoop validation skipped: release bundle is partial (targets_complete=${{ needs.assemble.outputs.targets_complete }}; manifest may have missing hashes)"
+            exit 0
+          }
           $archive = Join-Path $PWD "bundle\separately-v${version}-x86_64-pc-windows-msvc.zip"
           if (-not (Test-Path $archive)) {
             if ("${{ needs.meta.outputs.rehearsal }}" -eq "true") {
@@ -402,6 +414,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = "${{ needs.meta.outputs.version }}"
+          if ("${{ needs.meta.outputs.rehearsal }}" -eq "true" -and "${{ needs.assemble.outputs.targets_complete }}" -ne "true") {
+            Add-Content $env:GITHUB_STEP_SUMMARY "WinGet validation skipped: release bundle is partial (targets_complete=${{ needs.assemble.outputs.targets_complete }}; manifests may have missing hashes)"
+            exit 0
+          }
           $archive = Join-Path $PWD "bundle\separately-v${version}-x86_64-pc-windows-msvc.zip"
           $manifestDir = Join-Path $PWD "bundle\packaging\winget"
           if (-not (Test-Path $archive) -or -not (Test-Path $manifestDir)) {

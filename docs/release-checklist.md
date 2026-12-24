@@ -61,6 +61,29 @@ Also confirm on Windows:
 - `separately run <app> work --stamp-windows` with `canary-app` exits cleanly
   and `remove --purge` removes the profile dir, shortcut and registry key.
 
+### Windows release binary and tray
+
+Use the Windows zip downloaded from the release rehearsal in a browser so the
+Mark-of-the-Web and SmartScreen path are exercised; record the OS build, date,
+app versions, prompt/result, and evidence in the Windows 11 record described in
+[`docs/verification/README.md`](verification/README.md).
+
+- Run `separately --version` and `separately doctor` from the extracted release
+  binary. Record any SmartScreen or Defender warning and whether the app can be
+  launched after the documented prompt.
+- Start `separately tray`, wait five seconds, and record `WorkingSet64` and
+  `PrivateMemorySize64` in MB. The idle working set must remain below 30 MB.
+  Repeat this measurement with the extracted release binary.
+- Verify the tray menu opens and dismisses on outside click; Create, Launch,
+  Purge, and Quit work; and running/stopped state and profile disk usage update.
+- Exercise VS Code profile pin/relaunch, separate settings persistence, link/diff,
+  and purge without changing the real profile or shared source. Test the OAuth
+  first-run warning and its `ack-oauth` suppression. Record Cursor and Discord
+  only if installed; otherwise mark them not installed/untested.
+- For Claude Desktop MSIX, record whether its process stays in the profile Job
+  Object and whether the stamped AUMID/icon persists after the launcher exits.
+  Do not change the stamper unless the observed failure demonstrates it is needed.
+
 ### Linux (Wayland)
 
 Use a Wayland session (GNOME 45+, KDE Plasma 6, or Sway) with
@@ -173,7 +196,7 @@ signing. Separately is set up for the free
    ```sh
    version=0.3.0
    # Render from the tagged SHA256SUMS.txt into packaging/rendered/
-   bash packaging/render.sh "$version" dist/SHA256SUMS.txt packaging/rendered
+   bash packaging/render.sh "$version" dist/SHA256SUMS.txt packaging/rendered --strict
    ```
    - **WinGet:** submit `packaging/rendered/winget/` to
      `microsoft/winget-pkgs` under `manifests/s/smresponsibilities/Separately/<version>/`.
