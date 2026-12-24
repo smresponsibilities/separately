@@ -59,13 +59,20 @@ impl TempTree {
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
             .as_nanos();
+        // VS Code puts its single-instance IPC socket in the profile data dir
+        // (<user-data-dir>/1.15-main.sock). macOS caps a Unix socket path at
+        // 104 bytes, and $TMPDIR on hosted runners already spends ~49, so use
+        // a short root there. Linux keeps /var/tmp (/tmp was read-only before).
         #[cfg(target_os = "linux")]
         let root = PathBuf::from("/var/tmp");
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let root = PathBuf::from("/tmp");
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let root = std::env::temp_dir();
         let path = root.join(format!(
-            "separately-vscode-e2e-{}-{nonce}",
-            std::process::id()
+            "sv-e2e-{}-{}",
+            std::process::id(),
+            nonce % 1_000_000
         ));
         fs::create_dir_all(&path).expect("create E2E directory");
         Self(path)
