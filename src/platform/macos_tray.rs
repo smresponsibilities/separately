@@ -99,7 +99,7 @@ pub fn run(base: &Path) -> Result<(), Failure> {
     };
     let status = unsafe {
         separately_tray_macos_run(
-            b"Separately\0".as_ptr() as *const c_char,
+            c"Separately".as_ptr(),
             &state as *const MacTrayState as *mut c_void,
             build_menu,
             run_action,
