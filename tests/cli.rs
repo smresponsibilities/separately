@@ -302,7 +302,10 @@ fn docs_gen_reads_any_recipe_directory_and_updates_it() {
     let html = std::fs::read_to_string(&page).unwrap();
     assert!(html.contains("Random Notes"), "{html}");
     let matrix = std::fs::read_to_string(h.join("docs/generated/compatibility.md")).unwrap();
-    assert!(matrix.contains("| Random Notes | `random-notes` |"), "{matrix}");
+    assert!(
+        matrix.contains("| Random Notes | `random-notes` |"),
+        "{matrix}"
+    );
     let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
     assert_eq!(code(&check), 0, "{}", stderr(&check));
 
@@ -311,9 +314,14 @@ fn docs_gen_reads_any_recipe_directory_and_updates_it() {
     assert_eq!(code(&stale), 12, "{}", stderr(&stale));
     let updated = call(&h, &["docs-gen", "--out", out_path.as_str()]);
     assert_eq!(code(&updated), 0, "{}", stderr(&updated));
-    assert!(h.join("site/separately/apps/random-draw/index.html").is_file());
+    assert!(h
+        .join("site/separately/apps/random-draw/index.html")
+        .is_file());
     let sitemap = std::fs::read_to_string(h.join("site/separately/sitemap.xml")).unwrap();
-    assert!(sitemap.contains("/separately/apps/random-draw/"), "{sitemap}");
+    assert!(
+        sitemap.contains("/separately/apps/random-draw/"),
+        "{sitemap}"
+    );
 }
 
 #[test]
