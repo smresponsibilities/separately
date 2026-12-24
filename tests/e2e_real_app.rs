@@ -418,6 +418,28 @@ fn log_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("<could not read log: {error}>"))
 }
 
+/// Windows releases the killed editor's log handles a moment after the process
+/// tree ends, so the archive rename can lose that race.
+fn archive_logs(data: &Path) {
+    let from = data.join("logs");
+    if !from.exists() {
+        return;
+    }
+    let to = data.join("logs-before-reopen");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match fs::rename(&from, &to) {
+            Ok(()) => return,
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    panic!("archive first launch logs at {}: {error}", from.display());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
 fn has_new_renderer_log(logs: &Path) -> bool {
     let children = |path: &Path| {
         fs::read_dir(path)
@@ -1242,9 +1264,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     // The old state DB is intentionally preserved. Archive only generated logs
     // in this disposable fixture so yesterday's renderer cannot pass reopen.
     for profile in [ALPHA, BETA] {
-        let data = profile_data(base.path(), profile);
-        fs::rename(data.join("logs"), data.join("logs-before-reopen"))
-            .expect("archive first launch logs");
+        archive_logs(&profile_data(base.path(), profile));
     }
     let alpha_restart_log = base.path().join("vscode-alpha-restart.log");
     let beta_restart_log = base.path().join("vscode-beta-restart.log");
