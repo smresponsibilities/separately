@@ -243,7 +243,11 @@ fn verification_metadata_is_required_valid_and_consistent() {
             assert_eq!(recipe.verification.tier, VerificationTier::CiRealApp);
             assert_eq!(
                 recipe.verification.verified_os,
-                vec!["windows".to_string(), "linux".to_string()]
+                vec![
+                    "windows".to_string(),
+                    "linux".to_string(),
+                    "macos".to_string()
+                ]
             );
             assert!(recipe.verification.last_verified.is_some());
             continue;

@@ -21,5 +21,5 @@ caveats: [VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json ou
 
 verification:
   tier: ci_real_app
-  verified_os: [windows, linux]
+  verified_os: [windows, linux, macos]
   last_verified: "2026-12"
