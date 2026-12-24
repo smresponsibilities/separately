@@ -1004,7 +1004,7 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let fixture_path = base.path().to_string_lossy().into_owned();
+        let fixture_path = base.to_string_lossy().into_owned();
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             let lingering: Vec<_> = macos_process_snapshot()
