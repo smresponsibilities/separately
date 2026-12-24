@@ -9,7 +9,9 @@ class MacBundle(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        # resolve() canonicalises its root, and on macOS the temporary directory
+        # lives under /var, which is a symlink to /private/var.
+        self.root = Path(scratch.name).resolve()
         self.contents = self.root / "Visual Studio Code.app" / "Contents"
         self.macos = self.contents / "MacOS"
         self.macos.mkdir(parents=True)
