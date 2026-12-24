@@ -325,6 +325,16 @@ fn docs_gen_reads_any_recipe_directory_and_updates_it() {
 }
 
 #[test]
+fn tray_refuses_a_corrupt_store_before_opening_the_ui() {
+    let h = home("tray-corrupt");
+    std::fs::write(h.join("profiles.json"), "{ not json").unwrap();
+    let out = call(&h, &["tray"]);
+    assert_eq!(code(&out), 13, "{}", stderr(&out));
+    assert!(stderr(&out).contains("error[STORE_CORRUPT]"));
+    assert_eq!(corrupt_backups(&h).len(), 1);
+}
+
+#[test]
 fn version_flag_prints_the_package_version() {
     let h = home("version");
     let out = call(&h, &["--version"]);

@@ -8,11 +8,16 @@ use std::time::{Duration, Instant};
 mod badge;
 mod docs;
 mod platform;
+mod tray;
 mod vscode;
 
-pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
+pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
+pub use tray::{
+    disk_usage, execute_tray_action, execute_tray_action_with, format_bytes, run_tray, tray_menu,
+    TrayAction, TrayMenu, TrayMenuItem,
+};
 
 #[cfg(target_os = "linux")]
 pub use platform::{sandbox_args, start_dbus_proxy, DbusProxy, SandboxInputs};
@@ -2144,6 +2149,121 @@ pub fn ack_oauth(base: &Path, app: &str, profile: &str) -> Result<(), Failure> {
         e.oauth_acknowledged = true;
     }
     save_store(base, &next)
+}
+
+/// Inputs for the one core launch path shared by the CLI and the tray.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    pub sandbox: bool,
+    pub stamp_windows: bool,
+    pub binary_path: Option<PathBuf>,
+    pub ack_oauth: bool,
+    pub no_oauth_warn: bool,
+}
+
+/// The first-login warning for a custom-URI recipe, before the app starts.
+pub fn oauth_run_warning(base: &Path, recipe: &Recipe, profile: &str) -> Option<String> {
+    if recipe.oauth_mode != OauthMode::CustomScheme || oauth_acknowledged(base, &recipe.id, profile)
+    {
+        return None;
+    }
+    let mut message = format!("warning: {}", oauth_guidance(recipe));
+    let others: Vec<String> = running_profiles(base, &recipe.id)
+        .into_iter()
+        .filter(|p| p != profile)
+        .collect();
+    if !others.is_empty() {
+        message.push_str(&format!(
+            "\nnote: another {} profile is running: {}",
+            recipe.name,
+            others.join(", ")
+        ));
+    }
+    message.push_str(&format!(
+        "\nhint: run separately ack-oauth {} {} once signed in",
+        recipe.id, profile
+    ));
+    Some(message)
+}
+
+/// The single launch path: resolves the binary, takes the live-profile guard,
+/// builds the same plan as `plan --dry-run`, holds the process job, starts the
+/// window stamper and D-Bus proxy where supported, and waits for the app.
+pub fn launch_profile(
+    base: &Path,
+    recipe_id: &str,
+    profile: &str,
+    opts: &RunOptions,
+    notify: &mut dyn FnMut(&str),
+) -> Result<i32, Failure> {
+    let recipe = find_recipe(recipe_id)?;
+    #[cfg(not(target_os = "windows"))]
+    if opts.stamp_windows {
+        return Err(Failure::EnvUnsupported {
+            missing: "--stamp-windows needs the Windows shell APIs".into(),
+            fix: "run without --stamp-windows on Linux and macOS".into(),
+        });
+    }
+    let exe = resolve_executable(&recipe, opts.binary_path.as_deref())?;
+    let _profile = ProfileRun::acquire(base, recipe_id, profile)?;
+    let spec = plan_spec(&recipe, base, profile, opts.sandbox, Some(&exe))?;
+    let job = Job::new()?;
+    let warning = if opts.no_oauth_warn {
+        None
+    } else {
+        oauth_run_warning(base, &recipe, profile)
+    };
+    if let Some(warning) = warning {
+        notify(&warning);
+    }
+    if opts.ack_oauth {
+        let _ = ack_oauth(base, &recipe.id, profile);
+    }
+    #[cfg(target_os = "linux")]
+    let mut dbus_proxy: Option<DbusProxy> = None;
+    #[cfg(target_os = "linux")]
+    if opts.sandbox {
+        if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+            if !addr.is_empty() {
+                let socket = dbus_proxy_socket(base, &recipe.id, profile);
+                dbus_proxy = Some(start_dbus_proxy(&addr, &socket)?);
+            }
+        }
+    }
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args);
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().map_err(|e| Failure::EnvUnsupported {
+        missing: format!("could not launch {}: {e}", exe.display()),
+        fix: "check that the file is executable for this user".into(),
+    })?;
+    let _ = job.assign(child.id());
+    #[cfg(target_os = "windows")]
+    let stamping = recipe.window_stamp || opts.stamp_windows;
+    #[cfg(target_os = "windows")]
+    let window_watch = if stamping {
+        let aumid = format!("Separately.{}.{}", recipe.id, profile);
+        let icon = profile_dir(base, &recipe.id, profile).join("icon.ico");
+        job.watch_windows(&aumid, &icon)
+    } else {
+        None
+    };
+    let status = child.wait().map_err(|e| Failure::EnvUnsupported {
+        missing: format!("lost track of the launched app: {e}"),
+        fix: "check the process state, then re-run".into(),
+    });
+    // The window's icon handle must outlive the app: stop the watcher
+    // (and destroy the HICON) only once the job is empty.
+    job.wait_empty();
+    #[cfg(target_os = "windows")]
+    if let Some(watch) = window_watch {
+        watch.stop();
+    }
+    #[cfg(target_os = "linux")]
+    drop(dbus_proxy);
+    Ok(status?.code().unwrap_or(1))
 }
 
 fn sha256_hex(data: &[u8]) -> String {
