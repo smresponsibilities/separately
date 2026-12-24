@@ -2,6 +2,7 @@
 name = "separately"
 version = "0.0.1"
 edition = "2021"
+rust-version = "1.89"
 default-run = "separately"
 license = "MIT"
 description = "Run the same desktop app twice with separate logins and taskbar icons. Open-source, recipe-driven profile launcher."

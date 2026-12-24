@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xdg-dbus-proxy desktop-file-utils dbus
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy desktop-file-utils libglib2.0-bin dbus
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

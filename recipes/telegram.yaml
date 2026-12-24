@@ -16,3 +16,8 @@ env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
 shareable_paths: []
 caveats: [Telegram Desktop takes -workdir rather than --user-data-dir; not yet tested on a real install]
+
+verification:
+  tier: untested
+  verified_os: []
+  last_verified: null

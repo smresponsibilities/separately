@@ -9,3 +9,8 @@ executables:
 args: []
 shareable_paths: []
 caveats: [Use the built-in account switcher]
+
+verification:
+  tier: untested
+  verified_os: []
+  last_verified: null

@@ -1,6 +1,6 @@
 # Separately
 
-Run the same desktop app twice with separate logins and taskbar icons on Windows, Linux, and macOS. Open-source, recipe-driven.
+Run the same desktop app twice with separate logins on Windows, Linux, and macOS. Taskbar separation depends on the app and platform. Open-source, recipe-driven.
 
 Separately is a CLI-first profile launcher: it launches the installed binary with an isolated profile directory described by an auditable YAML recipe. No account, no telemetry, no subscription. App names are used nominatively for recipes; no affiliation with those apps.
 
@@ -10,11 +10,11 @@ Play/project page: https://shivammahajan.com/separately/
 
 | OS | Launcher | Status |
 |---|---|---|
-| Linux | `.desktop` entry with unique `StartupWMClass`, badged SVG icon, optional bubblewrap wrapping (`--sandbox`, command construction unit-tested) | Implemented (recipes untested on real installs) |
+| Linux | `.desktop` entry with unique `StartupWMClass`, badged SVG icon, optional bubblewrap wrapping (`--sandbox`, command construction unit-tested) | Launcher artifacts implemented; stock VS Code keeps a shared X11 class and separate taskbar grouping is not supported |
 | macOS | Wrapper `.app` bundle with distinct bundle id | Experimental / untested |
-| Windows | `.bat` launcher script | Experimental — distinct taskbar AppUserModelID separation is planned, not yet verified |
+| Windows | Per-profile `.lnk` and AppUserModelID registration, with optional live-window stamping | Experimental; physical taskbar verification remains separate |
 
-Recipes shipped: cursor, vs-code, discord, claude-desktop — all `untested`. microsoft-teams is `unsupported` (single-instance lock; use its built-in account switcher) and is refused with a reason. No recipe is claimed tested yet.
+Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. VS Code is at `ci_real_app` on Windows, Linux and macOS, where its official portable-app E2E passes (evidence in `docs/verification/vscode.md`), and every other recipe is `untested`. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
 
 ## Install from source
 
@@ -38,9 +38,23 @@ separately remove cursor work --purge
 
 Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\separately`, `~/Library/Application Support/separately`; override with `SEPARATELY_HOME`).
 
+**VS Code:** Choose a non-portable installation and start from a shell without
+`VSCODE_APPDATA`, `VSCODE_PORTABLE`, or `VSCODE_DEV`. These can override its
+per-profile data argument. Standard portable archives and app bundles are refused
+without modifying them; custom forwarding wrappers may hide the actual installation
+layout, so pass the actual installed executable instead.
+
+On Linux, newly generated menu entries point to the Separately executable
+that created them, so a Cargo install does not require the desktop session to
+inherit your shell's `PATH`. In-place upgrades keep working at the same path.
+If you move the installation, an old menu entry may no longer appear; update
+its `TryExec` and `Exec` paths or reinstall at the original location. Do not
+remove the profile just to repair a menu entry. The desktop session still
+supplies your normal `HOME`, XDG paths, and any `SEPARATELY_HOME` override.
+
 ## Recipe format (schema v1)
 
-See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, `shareable` config paths, `caveats`. Unsupported recipes must give a `reason` and are refused.
+See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), required `verification` metadata, executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, shareable config paths, and caveats. Verification tiers are `untested` (no evidence), `ci_canary` (canary integration passed in CI), `ci_real_app` (real-app E2E passed in CI), and `physical_verified` (physical-machine checklist passed with evidence); CI never promotes to `physical_verified`. `verified_os` lists evidence OSes and `last_verified` is `YYYY-MM` (both empty/null for `untested`). Unsupported recipes must give a `reason` and are refused.
 
 ## Plan
 

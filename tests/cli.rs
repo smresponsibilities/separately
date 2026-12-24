@@ -280,6 +280,51 @@ fn docs_gen_writes_and_checks_the_site() {
 }
 
 #[test]
+fn docs_gen_reads_any_recipe_directory_and_updates_it() {
+    fn recipe(id: &str, name: &str) -> String {
+        format!(
+            "schema: 1\nid: {id}\nname: {name}\nstatus: untested\noauth_mode: none\nverification:\n  tier: untested\n  verified_os: []\n  last_verified: null\nexecutables:\n  linux: [{id}]\ndetect:\n  linux: [/opt/{id}]\n"
+        )
+    }
+    let h = home("docsgen-any-recipes");
+    let recipes = h.join("recipes");
+    std::fs::create_dir_all(&recipes).unwrap();
+    let add_recipe = |file: &str, id: &str, label: &str| {
+        std::fs::write(recipes.join(file), recipe(id, label)).unwrap();
+    };
+    add_recipe("random-notes.yaml", "random-notes", "Random Notes");
+    let out_path = h.to_str().unwrap().to_string();
+    let stale = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&stale), 12, "{}", stderr(&stale));
+    let out = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let page = h.join("site/separately/apps/random-notes/index.html");
+    let html = std::fs::read_to_string(&page).unwrap();
+    assert!(html.contains("Random Notes"), "{html}");
+    let matrix = std::fs::read_to_string(h.join("docs/generated/compatibility.md")).unwrap();
+    assert!(
+        matrix.contains("| Random Notes | `random-notes` |"),
+        "{matrix}"
+    );
+    let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&check), 0, "{}", stderr(&check));
+
+    add_recipe("random-draw.yaml", "random-draw", "Random Draw");
+    let stale = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&stale), 12, "{}", stderr(&stale));
+    let updated = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&updated), 0, "{}", stderr(&updated));
+    assert!(h
+        .join("site/separately/apps/random-draw/index.html")
+        .is_file());
+    let sitemap = std::fs::read_to_string(h.join("site/separately/sitemap.xml")).unwrap();
+    assert!(
+        sitemap.contains("/separately/apps/random-draw/"),
+        "{sitemap}"
+    );
+}
+
+#[test]
 fn version_flag_prints_the_package_version() {
     let h = home("version");
     let out = call(&h, &["--version"]);
@@ -287,4 +332,71 @@ fn version_flag_prints_the_package_version() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.starts_with("separately "), "{text}");
     assert!(text.trim().ends_with(env!("CARGO_PKG_VERSION")), "{text}");
+}
+
+#[test]
+fn vscode_refuses_known_shared_data_overrides_without_touching_data() {
+    let h = home("vscode-profile-overrides");
+    assert_eq!(code(&call(&h, &["add", "vscode", "work"])), 0);
+    let archive = h.join("portable VS Code");
+    let (binary, product, marker) = if cfg!(target_os = "macos") {
+        let bundle = archive.join("Visual Studio Code.app");
+        (
+            bundle.join("Contents/MacOS/Code"),
+            bundle.join("Contents/Resources/app/product.json"),
+            archive.join("code-portable-data"),
+        )
+    } else {
+        (
+            archive.join(if cfg!(windows) { "Code.exe" } else { "code" }),
+            archive.join("resources/app/product.json"),
+            archive.join("data"),
+        )
+    };
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(product.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"not a runnable file").unwrap();
+    std::fs::write(product, "{}").unwrap();
+    let args = [
+        "run",
+        "vscode",
+        "work",
+        "--binary-path",
+        binary.to_str().unwrap(),
+    ];
+    let command = |verb: &str| {
+        let mut cmd = bin();
+        cmd.arg(verb)
+            .args(&args[1..])
+            .env("SEPARATELY_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &h)
+            .env_remove("VSCODE_PORTABLE")
+            .env_remove("VSCODE_APPDATA")
+            .env_remove("VSCODE_DEV");
+        cmd
+    };
+
+    let clean = command("plan").output().unwrap();
+    assert_eq!(code(&clean), 0, "{}", stderr(&clean));
+    for var in ["VSCODE_PORTABLE", "VSCODE_APPDATA", "VSCODE_DEV"] {
+        for verb in ["run", "plan"] {
+            let refused = command(verb)
+                .env(var, "private-marker-not-for-output")
+                .output()
+                .unwrap();
+            assert_eq!(code(&refused), 11, "{}", stderr(&refused));
+            assert!(stderr(&refused).contains(var));
+            assert!(!stderr(&refused).contains("private-marker-not-for-output"));
+        }
+    }
+    std::fs::create_dir_all(&marker).unwrap();
+    let sentinel = marker.join("existing-settings");
+    std::fs::write(&sentinel, b"keep these bytes").unwrap();
+    for verb in ["run", "plan"] {
+        let refused = command(verb).output().unwrap();
+        assert_eq!(code(&refused), 11, "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("Portable Mode"));
+    }
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"keep these bytes");
+    assert!(!h.join("profiles/vscode/work/lock").exists());
 }

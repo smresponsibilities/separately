@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 mod badge;
 mod docs;
 mod platform;
+mod vscode;
 
 pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
@@ -106,7 +107,7 @@ impl Failure {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
             }
             Failure::ProfileLocked { .. } => {
-                "close the running profile, or remove its stale lockfile, and re-run".into()
+                "close the running profile and re-run; do not delete lifecycle lock files".into()
             }
             Failure::PartialSetupRolledBack { .. } => {
                 "re-run the command; nothing from the failed attempt was kept".into()
@@ -191,6 +192,42 @@ pub enum OauthMode {
     CustomScheme,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum VerificationTier {
+    Untested,
+    CiCanary,
+    CiRealApp,
+    PhysicalVerified,
+}
+
+impl VerificationTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            VerificationTier::Untested => "untested",
+            VerificationTier::CiCanary => "ci_canary",
+            VerificationTier::CiRealApp => "ci_real_app",
+            VerificationTier::PhysicalVerified => "physical_verified",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verification {
+    pub tier: VerificationTier,
+    pub verified_os: Vec<String>,
+    pub last_verified: Option<String>,
+}
+
+impl Default for Verification {
+    fn default() -> Self {
+        Self {
+            tier: VerificationTier::Untested,
+            verified_os: vec![],
+            last_verified: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Recipe {
     pub schema: u32,
@@ -198,6 +235,7 @@ pub struct Recipe {
     pub name: String,
     pub status: Status,
     pub oauth_mode: OauthMode,
+    pub verification: Verification,
     pub oauth_scheme: String,
     pub reason: String,
     pub detect: BTreeMap<String, Vec<String>>,
@@ -234,8 +272,21 @@ fn has_shell_meta(s: &str) -> bool {
     })
 }
 
+fn valid_verification_month(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 7
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || bytes[4] != b'-'
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
+    (1..=12).contains(&month)
+}
+
 /// Parses the documented recipe YAML subset (schema v1): scalar keys,
-/// inline lists, and indented maps under executables/env. Every rejection
+/// inline lists, and indented maps under executables/env/verification. Every rejection
 /// names the field and the line it came from.
 pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
     let mut r = Recipe {
@@ -244,6 +295,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         name: String::new(),
         status: Status::Untested,
         oauth_mode: OauthMode::None,
+        verification: Verification::default(),
         oauth_scheme: String::new(),
         reason: String::new(),
         detect: BTreeMap::new(),
@@ -256,6 +308,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
         window_stamp: false,
     };
     let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    let mut verification_at: BTreeMap<String, usize> = BTreeMap::new();
     let mut section = "";
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -314,6 +367,81 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                     return Err(invalid("env", line_no, format!("duplicate env '{key}'")));
                 }
                 r.env.insert(key.to_string(), unquote(v));
+            } else if section == "verification" {
+                let (k, v) = line.split_once(':').ok_or_else(|| {
+                    invalid(
+                        "verification",
+                        line_no,
+                        format!("expected 'field: value', got '{line}'"),
+                    )
+                })?;
+                let field = k.trim();
+                if verification_at.insert(field.to_string(), line_no).is_some() {
+                    return Err(invalid(
+                        format!("verification.{field}"),
+                        line_no,
+                        "duplicate verification field",
+                    ));
+                }
+                match field {
+                    "tier" => {
+                        r.verification.tier = match unquote(v).as_str() {
+                            "untested" => VerificationTier::Untested,
+                            "ci_canary" => VerificationTier::CiCanary,
+                            "ci_real_app" => VerificationTier::CiRealApp,
+                            "physical_verified" => VerificationTier::PhysicalVerified,
+                            other => {
+                                return Err(invalid(
+                                    "verification.tier",
+                                    line_no,
+                                    format!("unknown tier '{other}'"),
+                                ));
+                            }
+                        };
+                    }
+                    "verified_os" => {
+                        let oses = inline_list(v);
+                        let mut seen = BTreeMap::new();
+                        for os in &oses {
+                            if !matches!(os.as_str(), "windows" | "linux" | "macos") {
+                                return Err(invalid(
+                                    "verification.verified_os",
+                                    line_no,
+                                    format!("unknown OS '{os}' (windows, linux or macos)"),
+                                ));
+                            }
+                            if seen.insert(os, ()).is_some() {
+                                return Err(invalid(
+                                    "verification.verified_os",
+                                    line_no,
+                                    format!("duplicate OS '{os}'"),
+                                ));
+                            }
+                        }
+                        r.verification.verified_os = oses;
+                    }
+                    "last_verified" => {
+                        let value = unquote(v);
+                        if v.trim() == "null" {
+                            r.verification.last_verified = None;
+                        } else if valid_verification_month(&value) {
+                            r.verification.last_verified = Some(value);
+                        } else {
+                            return Err(invalid(
+                                "verification.last_verified",
+                                line_no,
+                                "must be null or a YYYY-MM month",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(invalid(
+                            format!("verification.{other}"),
+                            line_no,
+                            "unknown verification field",
+                        ));
+                    }
+                }
             } else {
                 return Err(invalid(
                     "line",
@@ -338,6 +466,7 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             "executables" => "executables",
             "detect" => "detect",
             "env" => "env",
+            "verification" => "verification",
             _ => "",
         };
         match key {
@@ -407,6 +536,14 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
                     }
                 };
             }
+            "verification" if v.trim().is_empty() => {}
+            "verification" => {
+                return Err(invalid(
+                    "verification",
+                    line_no,
+                    "verification must be an indented object",
+                ));
+            }
             "detect" | "executables" | "env" => {}
             other => return Err(invalid(other, line_no, "unknown key")),
         }
@@ -455,6 +592,45 @@ pub fn parse_recipe(text: &str) -> Result<Recipe, Failure> {
             0,
             "missing required field (none, loopback or custom-scheme)",
         ));
+    }
+    if !at.contains_key("verification") {
+        return Err(invalid(
+            "verification",
+            0,
+            "missing required verification block",
+        ));
+    }
+    for field in ["tier", "verified_os", "last_verified"] {
+        if !verification_at.contains_key(field) {
+            return Err(invalid(
+                format!("verification.{field}"),
+                at.get("verification").copied().unwrap_or(0),
+                "missing required verification field",
+            ));
+        }
+    }
+    match &r.verification.tier {
+        VerificationTier::Untested
+            if !r.verification.verified_os.is_empty() || r.verification.last_verified.is_some() =>
+        {
+            return Err(invalid(
+                "verification",
+                at.get("verification").copied().unwrap_or(0),
+                "untested requires verified_os: [] and last_verified: null",
+            ));
+        }
+        VerificationTier::CiCanary
+        | VerificationTier::CiRealApp
+        | VerificationTier::PhysicalVerified
+            if r.verification.verified_os.is_empty() || r.verification.last_verified.is_none() =>
+        {
+            return Err(invalid(
+                "verification",
+                at.get("verification").copied().unwrap_or(0),
+                "verified tiers require at least one verified OS and a YYYY-MM last_verified",
+            ));
+        }
+        _ => {}
     }
     if r.status == Status::Unsupported && r.reason.is_empty() {
         return Err(invalid(
@@ -964,6 +1140,75 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// An OS-owned lock protects launch and removal, even before a launcher has
+/// published its PID. Keep the file outside the profile directory so purge
+/// cannot detach the locked inode from the next launcher.
+fn profile_lifecycle_lock(base: &Path, app: &str, profile: &str) -> Result<fs::File, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let parent = base.join("lifecycle-locks").join(app);
+    let profile_path = profile_dir(base, app, profile);
+    let lock_error = |e: std::io::Error| Failure::PartialSetupRolledBack {
+        step: "profile lifecycle lock".into(),
+        source: e.to_string(),
+    };
+    fs::create_dir_all(&parent).map_err(lock_error)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(profile))
+        .map_err(lock_error)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Failure::ProfileLocked {
+            profile: profile_path,
+            pids: locked_pids(base, app, profile),
+        }),
+        Err(fs::TryLockError::Error(e)) => Err(lock_error(e)),
+    }
+}
+
+/// Owns the profile until the app (including its tracked process tree) stops.
+pub struct ProfileRun {
+    base: PathBuf,
+    app: String,
+    profile: String,
+    _lock: fs::File,
+}
+
+impl ProfileRun {
+    pub fn acquire(base: &Path, app: &str, profile: &str) -> Result<Self, Failure> {
+        let lock = profile_lifecycle_lock(base, app, profile)?;
+        if !load_store(base)?.contains_key(&(app.to_string(), profile.to_string())) {
+            return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+        }
+        // Also honor a PID marker left by a running launcher from an older release.
+        let pids = locked_pids(base, app, profile);
+        if !pids.is_empty() {
+            return Err(Failure::ProfileLocked {
+                profile: profile_dir(base, app, profile),
+                pids,
+            });
+        }
+        lock_profile(base, app, profile, std::process::id())?;
+        Ok(Self {
+            base: base.to_path_buf(),
+            app: app.to_string(),
+            profile: profile.to_string(),
+            _lock: lock,
+        })
+    }
+}
+
+impl Drop for ProfileRun {
+    fn drop(&mut self) {
+        // Drop still holds the OS lock. No other new launcher can publish here.
+        let _ = unlock_profile(&self.base, &self.app, &self.profile);
+    }
+}
+
 /// Records that `pid` is using the profile, so purge refuses while it runs.
 pub fn lock_profile(base: &Path, app: &str, profile: &str, pid: u32) -> Result<(), Failure> {
     let dir = profile_dir(base, app, profile);
@@ -1261,6 +1506,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     if !previous.contains_key(&key) {
         return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
     }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
     let dir = profile_dir(base, app, profile);
     if purge {
         purge_guard(base, &dir)?;
@@ -1377,6 +1623,9 @@ pub fn resolve_executable(
     if let Some(p) = override_path {
         if p.is_file() {
             platform::check_supported(p)?;
+            if recipe.id == "vscode" {
+                vscode::check_profile_data_override(Some(p))?;
+            }
             return Ok(p.to_path_buf());
         }
         return Err(Failure::BinaryNotFound {
@@ -1388,6 +1637,9 @@ pub fn resolve_executable(
     match found {
         Some(p) => {
             platform::check_supported(&p)?;
+            if recipe.id == "vscode" {
+                vscode::check_profile_data_override(Some(&p))?;
+            }
             Ok(p)
         }
         None => Err(Failure::BinaryNotFound {
@@ -1409,6 +1661,9 @@ pub fn build_command(
             app: recipe.id.clone(),
             reason: recipe.reason.clone(),
         });
+    }
+    if recipe.id == "vscode" {
+        vscode::check_profile_data_override(binary_path)?;
     }
     let dir = profile_dir(base, &recipe.id, profile).join("data");
     let exe = match binary_path {
@@ -1476,23 +1731,74 @@ pub fn build_command(
     })
 }
 
-pub fn desktop_entry(recipe: &Recipe, profile: &str, icon: &Path) -> String {
+fn desktop_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+fn desktop_exec_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '"' | '$' | '`') {
+            quoted.push('\\');
+        } else if ch == '%' {
+            // This is a literal percent, not a launcher field code.
+            quoted.push('%');
+        }
+        quoted.push(ch);
+    }
+    quoted.push('"');
+    // Desktop string unescaping happens before the Exec quoting layer.
+    desktop_value(&quoted)
+}
+
+pub fn desktop_entry(
+    recipe: &Recipe,
+    profile: &str,
+    icon: &Path,
+    executable: &Path,
+) -> std::io::Result<String> {
+    let binary = executable
+        .to_str()
+        .filter(|path| executable.is_absolute() && !path.chars().any(char::is_control))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the Linux launcher requires an absolute UTF-8 Separately executable path without control characters",
+            )
+        })?;
+    let argument = desktop_exec_argument(binary);
+    // GIO checks argv[0] before field expansion, and the Exec spec forbids '='
+    // in argv[0]. For those cases use a fixed dispatcher and pass the binary
+    // as data, never as part of shell source. TryExec checks the real path.
+    let command = if binary.contains(['%', '=']) {
+        format!(
+            "/bin/sh -c {} separately-launcher {argument}",
+            desktop_exec_argument(r#"exec "$@""#)
+        )
+    } else {
+        argument
+    };
     let class = if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         format!(" --class=separately-{}-{}", recipe.id, profile)
     } else {
         String::new()
     };
-    format!(
-        "[Desktop Entry]\nType=Application\nName={} ({})\nExec=separately run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName={} ({})\nTryExec={}\nExec={command} run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
         recipe.name,
         profile,
+        desktop_value(binary),
         recipe.id,
         profile,
         class,
-        icon.display(),
+        desktop_value(&icon.to_string_lossy()),
         recipe.id,
         profile
-    )
+    ))
 }
 
 pub fn badged_svg(name: &str, badge: &str) -> String {
@@ -1573,10 +1879,13 @@ pub struct SchemaFacts {
     pub properties: Vec<String>,
     pub status: Vec<String>,
     pub oauth_mode: Vec<String>,
+    pub verification_required: Vec<String>,
+    pub verification_tier: Vec<String>,
+    pub verification_os: Vec<String>,
 }
 
 /// Extracts the parts of recipe-v1.schema.json that the Rust validator
-/// enforces: the required keys, the closed key set and the two enums.
+/// enforces: required keys, closed key sets, and their enums.
 pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
     let value = parse_json_text(text).map_err(|why| invalid("schema-file", 0, why))?;
     let Json::Obj(m) = value else {
@@ -1599,17 +1908,43 @@ pub fn schema_facts(text: &str) -> Result<SchemaFacts, Failure> {
         Some(Json::Obj(p)) => p,
         _ => return Err(invalid("schema-file", 0, "expected a properties object")),
     };
-    let enum_of = |name: &str| -> Vec<String> {
-        match props.get(name) {
+    let enum_of = |properties: &BTreeMap<String, Json>, name: &str| -> Vec<String> {
+        match properties.get(name) {
             Some(Json::Obj(prop)) => prop.get("enum").map(list).unwrap_or_default(),
             _ => vec![],
         }
     };
+    let verification = match props.get("verification") {
+        Some(Json::Obj(v)) => v,
+        _ => return Err(invalid("schema-file", 0, "expected verification object")),
+    };
+    let verification_required = verification.get("required").map(list).unwrap_or_default();
+    let verification_props = match verification.get("properties") {
+        Some(Json::Obj(p)) => p,
+        _ => {
+            return Err(invalid(
+                "schema-file",
+                0,
+                "expected verification properties object",
+            ))
+        }
+    };
+    let verification_tier = enum_of(verification_props, "tier");
+    let verification_os = match verification_props.get("verified_os") {
+        Some(Json::Obj(os)) => match os.get("items") {
+            Some(Json::Obj(item)) => item.get("enum").map(list).unwrap_or_default(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
     Ok(SchemaFacts {
         required,
         properties: props.keys().cloned().collect(),
-        status: enum_of("status"),
-        oauth_mode: enum_of("oauth_mode"),
+        status: enum_of(props, "status"),
+        oauth_mode: enum_of(props, "oauth_mode"),
+        verification_required,
+        verification_tier,
+        verification_os,
     })
 }
 
