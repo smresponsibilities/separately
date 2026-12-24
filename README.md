@@ -14,7 +14,7 @@ Play/project page: https://shivammahajan.com/separately/
 | macOS | Wrapper `.app` bundle with distinct bundle id | Experimental / untested |
 | Windows | Per-profile `.lnk` and AppUserModelID registration, with optional live-window stamping | Experimental; physical taskbar verification remains separate |
 
-Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. All begin at `untested`; VS Code may advance to `ci_real_app` only after its official portable-app E2E passes on Windows, Linux, and macOS. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
+Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. VS Code is at `ci_real_app` on Windows and Linux, where its official portable-app E2E passes (evidence in `docs/verification/vscode.md`); its macOS lane is still pending hosted macOS runner capacity, and every other recipe is `untested`. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
 
 ## Install from source
 
