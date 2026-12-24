@@ -44,6 +44,14 @@ per-profile data argument. Standard portable archives and app bundles are refuse
 without modifying them; custom forwarding wrappers may hide the actual installation
 layout, so pass the actual installed executable instead.
 
+On Linux, newly generated menu entries point to the Separately executable
+that created them, so a Cargo install does not require the desktop session to
+inherit your shell's `PATH`. In-place upgrades keep working at the same path.
+If you move the installation, an old menu entry may no longer appear; update
+its `TryExec` and `Exec` paths or reinstall at the original location. Do not
+remove the profile just to repair a menu entry. The desktop session still
+supplies your normal `HOME`, XDG paths, and any `SEPARATELY_HOME` override.
+
 ## Recipe format (schema v1)
 
 See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), required `verification` metadata, executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, shareable config paths, and caveats. Verification tiers are `untested` (no evidence), `ci_canary` (canary integration passed in CI), `ci_real_app` (real-app E2E passed in CI), and `physical_verified` (physical-machine checklist passed with evidence); CI never promotes to `physical_verified`. `verified_os` lists evidence OSes and `last_verified` is `YYYY-MM` (both empty/null for `untested`). Unsupported recipes must give a `reason` and are refused.

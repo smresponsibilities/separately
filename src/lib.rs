@@ -1731,23 +1731,74 @@ pub fn build_command(
     })
 }
 
-pub fn desktop_entry(recipe: &Recipe, profile: &str, icon: &Path) -> String {
+fn desktop_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+fn desktop_exec_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '"' | '$' | '`') {
+            quoted.push('\\');
+        } else if ch == '%' {
+            // This is a literal percent, not a launcher field code.
+            quoted.push('%');
+        }
+        quoted.push(ch);
+    }
+    quoted.push('"');
+    // Desktop string unescaping happens before the Exec quoting layer.
+    desktop_value(&quoted)
+}
+
+pub fn desktop_entry(
+    recipe: &Recipe,
+    profile: &str,
+    icon: &Path,
+    executable: &Path,
+) -> std::io::Result<String> {
+    let binary = executable
+        .to_str()
+        .filter(|path| executable.is_absolute() && !path.chars().any(char::is_control))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the Linux launcher requires an absolute UTF-8 Separately executable path without control characters",
+            )
+        })?;
+    let argument = desktop_exec_argument(binary);
+    // GIO checks argv[0] before field expansion, and the Exec spec forbids '='
+    // in argv[0]. For those cases use a fixed dispatcher and pass the binary
+    // as data, never as part of shell source. TryExec checks the real path.
+    let command = if binary.contains(['%', '=']) {
+        format!(
+            "/bin/sh -c {} separately-launcher {argument}",
+            desktop_exec_argument(r#"exec "$@""#)
+        )
+    } else {
+        argument
+    };
     let class = if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         format!(" --class=separately-{}-{}", recipe.id, profile)
     } else {
         String::new()
     };
-    format!(
-        "[Desktop Entry]\nType=Application\nName={} ({})\nExec=separately run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName={} ({})\nTryExec={}\nExec={command} run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
         recipe.name,
         profile,
+        desktop_value(binary),
         recipe.id,
         profile,
         class,
-        icon.display(),
+        desktop_value(&icon.to_string_lossy()),
         recipe.id,
         profile
-    )
+    ))
 }
 
 pub fn badged_svg(name: &str, badge: &str) -> String {
