@@ -122,7 +122,7 @@ impl Encoder {
     }
 
     fn align(&mut self, align: usize) {
-        while self.buf.len() % align != 0 {
+        while !self.buf.len().is_multiple_of(align) {
             self.buf.push(0);
         }
     }
@@ -858,6 +858,9 @@ enum PropValue {
     Pixmap(Vec<(i32, i32, Vec<u8>)>),
 }
 
+type PropertyLookup = fn(&str) -> Option<PropValue>;
+type PropertyTable = (&'static str, PropertyLookup, &'static [&'static str]);
+
 fn sni_pixmaps() -> Vec<(i32, i32, Vec<u8>)> {
     let mut out = Vec::new();
     for size in [16u32, 32, 48] {
@@ -1162,16 +1165,15 @@ fn handle_call(call: &Message, state: &TrayState, serial: u32) -> (Message, Outc
         return (string_reply(call, serial, "s", xml), Outcome::None);
     }
     if interface == PROPS_IFACE {
-        let properties: (&str, fn(&str) -> Option<PropValue>, &'static [&'static str]) = match path
-        {
+        let properties: PropertyTable = match path {
             ITEM_PATH => (
                 SNI_IFACE,
-                sni_property as fn(&str) -> Option<PropValue>,
+                sni_property as PropertyLookup,
                 sni_property_names(),
             ),
             MENU_PATH => (
                 MENU_IFACE,
-                menu_property as fn(&str) -> Option<PropValue>,
+                menu_property as PropertyLookup,
                 menu_property_names(),
             ),
             _ => {

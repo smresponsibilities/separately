@@ -11,7 +11,7 @@ mod platform;
 mod tray;
 mod vscode;
 
-pub use badge::{badge_colour, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
+pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
 pub use tray::{
