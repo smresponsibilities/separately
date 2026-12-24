@@ -204,3 +204,7 @@ pub fn doctor_checks(lines: &mut Vec<String>) -> bool {
     }
     false
 }
+
+pub fn run_tray(base: &Path) -> Result<(), Failure> {
+    super::macos_tray::run(base)
+}

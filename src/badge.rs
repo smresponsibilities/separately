@@ -191,6 +191,12 @@ pub fn badged_icns(badge: [u8; 3]) -> Vec<u8> {
     out
 }
 
+/// Deterministic RGBA pixels of the badged glyph at `size`, for native tray
+/// icon APIs that take raw pixel data instead of an encoded image.
+pub fn badge_rgba(size: u32, badge: [u8; 3]) -> Vec<[u8; 4]> {
+    render(size, badge)
+}
+
 /// A deterministic RGBA .png of the badged glyph at `size` (stored deflate
 /// blocks, so no compressor and no dependency).
 pub fn badged_png(badge: [u8; 3], size: u32) -> Vec<u8> {

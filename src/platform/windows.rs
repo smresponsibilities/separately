@@ -749,3 +749,7 @@ pub fn bwrap_plan(
 ) -> Vec<String> {
     Vec::new()
 }
+
+pub fn run_tray(base: &Path) -> Result<(), Failure> {
+    super::windows_tray::run(base)
+}

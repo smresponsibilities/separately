@@ -1,9 +1,9 @@
 use separately::*;
 use std::path::{Path, PathBuf};
-use std::process::{exit, Command};
+use std::process::exit;
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor\n  separately docs-gen [--out <dir>] [--check]\n  separately --version");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version");
     exit(2)
 }
 
@@ -155,19 +155,19 @@ fn main() {
             run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
         }
         Some("run") if args.len() >= 3 => {
-            let recipe = match find_recipe(&args[1]) {
-                Ok(r) => r,
-                Err(f) => fail(f),
-            };
-            #[cfg(not(target_os = "windows"))]
-            if flag(&args, "--stamp-windows") {
-                fail(Failure::EnvUnsupported {
-                    missing: "--stamp-windows needs the Windows shell APIs".into(),
-                    fix: "run without --stamp-windows on Linux and macOS".into(),
-                });
-            }
             let binary_path = value(&args, "--binary-path").map(PathBuf::from);
             if flag(&args, "--dry-run") {
+                let recipe = match find_recipe(&args[1]) {
+                    Ok(r) => r,
+                    Err(f) => fail(f),
+                };
+                #[cfg(not(target_os = "windows"))]
+                if flag(&args, "--stamp-windows") {
+                    fail(Failure::EnvUnsupported {
+                        missing: "--stamp-windows needs the Windows shell APIs".into(),
+                        fix: "run without --stamp-windows on Linux and macOS".into(),
+                    });
+                }
                 done(print_plan(
                     &base,
                     &recipe,
@@ -176,98 +176,22 @@ fn main() {
                     binary_path.as_deref(),
                 ));
             } else {
-                let result = (|| -> Result<i32, Failure> {
-                    let exe = resolve_executable(&recipe, binary_path.as_deref())?;
-                    let _profile = ProfileRun::acquire(&base, &args[1], &args[2])?;
-                    let spec = plan_spec(
-                        &recipe,
-                        &base,
-                        &args[2],
-                        flag(&args, "--sandbox"),
-                        Some(&exe),
-                    )?;
-                    let job = Job::new()?;
-                    if recipe.oauth_mode == OauthMode::CustomScheme
-                        && !oauth_acknowledged(&base, &args[1], &args[2])
-                        && !flag(&args, "--no-oauth-warn")
-                    {
-                        eprintln!("warning: {}", oauth_guidance(&recipe));
-                        let others: Vec<String> = running_profiles(&base, &args[1])
-                            .into_iter()
-                            .filter(|p| p != &args[2])
-                            .collect();
-                        if !others.is_empty() {
-                            eprintln!(
-                                "note: another {} profile is running: {}",
-                                recipe.name,
-                                others.join(", ")
-                            );
-                        }
-                        eprintln!(
-                            "hint: run separately ack-oauth {} {} once signed in",
-                            args[1], args[2]
-                        );
-                    }
-                    if flag(&args, "--ack-oauth") {
-                        let _ = ack_oauth(&base, &args[1], &args[2]);
-                    }
-                    #[cfg(target_os = "linux")]
-                    let mut dbus_proxy: Option<DbusProxy> = None;
-                    #[cfg(target_os = "linux")]
-                    if flag(&args, "--sandbox") {
-                        if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-                            if !addr.is_empty() {
-                                let socket = dbus_proxy_socket(&base, &args[1], &args[2]);
-                                dbus_proxy = Some(start_dbus_proxy(&addr, &socket)?);
-                            }
-                        }
-                    }
-                    let mut cmd = Command::new(&spec.program);
-                    cmd.args(&spec.args);
-                    for (k, v) in &spec.env {
-                        cmd.env(k, v);
-                    }
-                    match cmd.spawn() {
-                        Ok(mut child) => {
-                            let _ = job.assign(child.id());
-                            #[cfg(target_os = "windows")]
-                            let stamping = recipe.window_stamp || flag(&args, "--stamp-windows");
-                            #[cfg(target_os = "windows")]
-                            let window_watch = if stamping {
-                                let aumid = format!("Separately.{}.{}", recipe.id, args[2]);
-                                let icon =
-                                    profile_dir(&base, &recipe.id, &args[2]).join("icon.ico");
-                                job.watch_windows(&aumid, &icon)
-                            } else {
-                                None
-                            };
-                            let code = child.wait().map_err(|e| Failure::EnvUnsupported {
-                                missing: format!("lost track of the launched app: {e}"),
-                                fix: "check the process state, then re-run".into(),
-                            });
-                            // The window's icon handle must outlive the app: stop the
-                            // watcher (and destroy the HICON) only once the job is empty.
-                            job.wait_empty();
-                            #[cfg(target_os = "windows")]
-                            if let Some(watch) = window_watch {
-                                watch.stop();
-                            }
-                            #[cfg(target_os = "linux")]
-                            drop(dbus_proxy);
-                            Ok(code?.code().unwrap_or(1))
-                        }
-                        Err(e) => Err(Failure::EnvUnsupported {
-                            missing: format!("could not launch {}: {e}", exe.display()),
-                            fix: "check that the file is executable for this user".into(),
-                        }),
-                    }
-                })();
-                match result {
+                let opts = RunOptions {
+                    sandbox: flag(&args, "--sandbox"),
+                    stamp_windows: flag(&args, "--stamp-windows"),
+                    binary_path,
+                    ack_oauth: flag(&args, "--ack-oauth"),
+                    no_oauth_warn: flag(&args, "--no-oauth-warn"),
+                };
+                match launch_profile(&base, &args[1], &args[2], &opts, &mut |line| {
+                    eprintln!("{line}")
+                }) {
                     Ok(code) => exit(code),
                     Err(failure) => fail(failure),
                 }
             }
         }
+        Some("tray") => run(run_tray(&base).map(|_| "tray closed".into())),
         Some("docs-gen") => {
             let out = value(&args, "--out")
                 .map(PathBuf::from)

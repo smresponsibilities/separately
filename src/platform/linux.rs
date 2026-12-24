@@ -405,3 +405,7 @@ pub fn doctor_checks(lines: &mut Vec<String>) -> bool {
     }
     missing
 }
+
+pub fn run_tray(base: &Path) -> Result<(), Failure> {
+    super::linux_tray::run(base)
+}

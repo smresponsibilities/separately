@@ -9,6 +9,7 @@ Proprietary apps (Discord, Claude, Cursor) cannot be bundled or logged into insi
 - **Icon determinism.** Hash generated `.ico`/`.png` output from a fixed synthetic PNG fixture, so Windows, Linux, and macOS runners produce the same bytes.
 - **Denylist tests.** `separately link` rejects path traversal (`../Cookies`), symlink escapes, and auth/cookie files on every OS path separator.
 - **Docs generator.** `docs-gen` reads any `recipes/*.yaml` directory, renders the compatibility matrix and one page per app, updates them with `--out`, and exits `12` when `--check` finds drift.
+- **Tray model and actions.** `tests/tray.rs` checks the shared tray menu (profiles, stable disk-usage formatting, running/stopped state, quick-create choices) and drives Create, Launch and Purge through the same core functions as the CLI, including the OAuth warning path and symlink-safe usage accounting. The Linux tray module also unit-tests its D-Bus properties, dbusmenu layout, click dispatch and error replies in-process. `tests/cli.rs` checks a corrupt store fails before any UI opens; `tests/linux.rs` checks `separately tray` exits `11` without a session bus and performs a real `dbus-run-session` handshake (auth, `Hello`, name ownership, watcher registration) before failing closed when no StatusNotifierWatcher is present. The native menu hosts themselves are exercised only on a desktop session.
 
 ## Layer 2 — Canary app integration harness (in CI)
 

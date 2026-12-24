@@ -6,10 +6,16 @@ use std::thread::JoinHandle;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_tray;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_tray;
 
 #[cfg(target_os = "linux")]
 use linux as host;
@@ -60,6 +66,11 @@ pub fn check_supported(target: &Path) -> Result<(), Failure> {
 /// Fail-closed sandbox preflight (a no-op outside Linux).
 pub fn preflight_sandbox() -> Result<(), Failure> {
     host::preflight()
+}
+
+/// Starts the native tray UI for this OS (blocks until Quit).
+pub fn run_tray(base: &Path) -> Result<(), Failure> {
+    host::run_tray(base)
 }
 
 /// The bubblewrap argv for this profile (empty outside Linux). Linked files

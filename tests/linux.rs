@@ -44,6 +44,46 @@ fn run_copied_binary(
 }
 
 #[test]
+fn tray_fails_closed_without_a_session_bus() {
+    let home = tmp("tray-no-bus");
+    let out = Command::new(env!("CARGO_BIN_EXE_separately"))
+        .arg("tray")
+        .env("SEPARATELY_HOME", &home)
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("XDG_RUNTIME_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(11));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("error[ENV_UNSUPPORTED]"), "{err}");
+    assert!(err.contains("session bus"), "{err}");
+}
+
+#[test]
+fn tray_handshakes_with_a_real_session_bus_and_reports_missing_watcher() {
+    if Command::new("dbus-run-session")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let home = tmp("tray-dbus");
+    let out = Command::new("timeout")
+        .args(["10", "dbus-run-session", "--"])
+        .arg(env!("CARGO_BIN_EXE_separately"))
+        .arg("tray")
+        .env("SEPARATELY_HOME", &home)
+        .env("XDG_DATA_HOME", &home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(11), "{err}");
+    assert!(err.contains("error[ENV_UNSUPPORTED]"), "{err}");
+    assert!(err.contains("StatusNotifierWatcher"), "{err}");
+}
+
+#[test]
 fn sandbox_args_are_a_golden_snapshot() {
     let i = SandboxInputs {
         home: PathBuf::from("/s/home"),

@@ -34,7 +34,14 @@ separately run cursor work
 separately run cursor work --sandbox   # Linux, requires bubblewrap
 separately link cursor work --share extensions
 separately remove cursor work --purge
+separately tray
 ```
+
+`separately tray` opens a thin native tray menu (notification area on Windows,
+menu bar on macOS, StatusNotifierItem on Linux) listing every profile with its
+disk usage and live state, with Launch, Purge and quick-create actions. It calls
+the same core launch, create and purge functions as the CLI. Linux needs a
+StatusNotifierWatcher host (KDE Plasma, XFCE, or a GNOME AppIndicator extension).
 
 Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\separately`, `~/Library/Application Support/separately`; override with `SEPARATELY_HOME`).
 
