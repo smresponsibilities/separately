@@ -280,6 +280,43 @@ fn docs_gen_writes_and_checks_the_site() {
 }
 
 #[test]
+fn docs_gen_reads_any_recipe_directory_and_updates_it() {
+    fn recipe(id: &str, name: &str) -> String {
+        format!(
+            "schema: 1\nid: {id}\nname: {name}\nstatus: untested\noauth_mode: none\nverification:\n  tier: untested\n  verified_os: []\n  last_verified: null\nexecutables:\n  linux: [{id}]\ndetect:\n  linux: [/opt/{id}]\n"
+        )
+    }
+    let h = home("docsgen-any-recipes");
+    let recipes = h.join("recipes");
+    std::fs::create_dir_all(&recipes).unwrap();
+    let add_recipe = |file: &str, id: &str, label: &str| {
+        std::fs::write(recipes.join(file), recipe(id, label)).unwrap();
+    };
+    add_recipe("random-notes.yaml", "random-notes", "Random Notes");
+    let out_path = h.to_str().unwrap().to_string();
+    let stale = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&stale), 12, "{}", stderr(&stale));
+    let out = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let page = h.join("site/separately/apps/random-notes/index.html");
+    let html = std::fs::read_to_string(&page).unwrap();
+    assert!(html.contains("Random Notes"), "{html}");
+    let matrix = std::fs::read_to_string(h.join("docs/generated/compatibility.md")).unwrap();
+    assert!(matrix.contains("| Random Notes | `random-notes` |"), "{matrix}");
+    let check = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&check), 0, "{}", stderr(&check));
+
+    add_recipe("random-draw.yaml", "random-draw", "Random Draw");
+    let stale = call(&h, &["docs-gen", "--check", "--out", out_path.as_str()]);
+    assert_eq!(code(&stale), 12, "{}", stderr(&stale));
+    let updated = call(&h, &["docs-gen", "--out", out_path.as_str()]);
+    assert_eq!(code(&updated), 0, "{}", stderr(&updated));
+    assert!(h.join("site/separately/apps/random-draw/index.html").is_file());
+    let sitemap = std::fs::read_to_string(h.join("site/separately/sitemap.xml")).unwrap();
+    assert!(sitemap.contains("/separately/apps/random-draw/"), "{sitemap}");
+}
+
+#[test]
 fn version_flag_prints_the_package_version() {
     let h = home("version");
     let out = call(&h, &["--version"]);

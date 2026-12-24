@@ -4,7 +4,7 @@ mod common;
 
 use separately::*;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn tmp(name: &str) -> PathBuf {
@@ -12,6 +12,35 @@ fn tmp(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// Parallel tests can inherit a writable descriptor while another test copies
+/// the binary, so exec can briefly return ETXTBSY after fs::copy returns.
+fn run_copied_binary(
+    executable: &Path,
+    args: &[&str],
+    store: &Path,
+    menu: &Path,
+) -> std::process::Output {
+    use std::io::ErrorKind;
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let output = Command::new(executable)
+            .args(args)
+            .env("SEPARATELY_HOME", store)
+            .env("XDG_DATA_HOME", menu)
+            .output();
+        match output {
+            Ok(output) => return output,
+            Err(error)
+                if error.kind() == ErrorKind::ExecutableFileBusy && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("run copied separately executable: {error}"),
+        }
+    }
 }
 
 #[test]
@@ -346,12 +375,7 @@ fn gio_launch_uses_installed_cli_even_without_cargo_on_desktop_path() {
         let store = lab.join(format!("store-{index}"));
         let menu = lab.join(format!("menus-{index}"));
         let recorded = lab.join(format!("argv-{index}"));
-        let setup = Command::new(&executable)
-            .args(["add", "vscode", "work"])
-            .env("SEPARATELY_HOME", &store)
-            .env("XDG_DATA_HOME", &menu)
-            .output()
-            .unwrap();
+        let setup = run_copied_binary(&executable, &["add", "vscode", "work"], &store, &menu);
         assert!(setup.status.success(), "{setup:?}");
         let entry = menu.join("applications/separately-vscode-work.desktop");
         if let Some(validate) = which("desktop-file-validate") {
