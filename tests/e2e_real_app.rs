@@ -349,20 +349,7 @@ fn assert_profiles_isolated(base: &Path) {
         "profile data directories resolve to the same location"
     );
     for profile in [ALPHA, BETA] {
-        // --user-data-dir alone does not move VS Code's early runtime config.
-        // The Linux sandbox maps its private HOME to data/home; other OSes
-        // use the launched editor's profile-scoped HOME or USERPROFILE.
-        let data = profile_data(base, profile);
-        let private_home = if cfg!(target_os = "linux") {
-            data.join("home")
-        } else {
-            data.clone()
-        };
-        assert!(
-            private_home.join(".vscode/argv.json").is_file(),
-            "{profile} lacks a private VS Code runtime configuration"
-        );
-        let state_db = data.join("User/globalStorage/state.vscdb");
+        let state_db = profile_data(base, profile).join("User/globalStorage/state.vscdb");
         assert!(
             state_db.is_file(),
             "missing VS Code state database: {}",
@@ -373,33 +360,49 @@ fn assert_profiles_isolated(base: &Path) {
     assert_profile_state(base, BETA, ALPHA);
 }
 
+fn dir_entries(path: &Path) -> Vec<String> {
+    let mut entries: Vec<String> = fs::read_dir(path)
+        .map(|dir| {
+            dir.flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort();
+    entries
+}
+
 fn assert_no_host_vscode_config(base: &Path) {
     let home = base.join("isolated-home");
-    let candidates = [
+    let app_data = [
         home.join(".config/Code"),
         home.join(".config/Code - Insiders"),
-        home.join(".vscode"),
         home.join("Library/Application Support/Code"),
         home.join("Library/Caches/com.microsoft.VSCode"),
         base.join("xdg-config/Code"),
         base.join("appdata/Code"),
         base.join("localappdata/Code"),
     ];
-    for path in candidates {
+    for path in app_data {
         if path.exists() {
-            let mut entries: Vec<String> = fs::read_dir(&path)
-                .map(|dir| {
-                    dir.flatten()
-                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort();
             panic!(
-                "VS Code wrote outside the managed profile data: {} (contains: {entries:?})",
-                path.display()
+                "VS Code wrote profile data outside the managed profile: {} (contains: {:?})",
+                path.display(),
+                dir_entries(&path)
             );
         }
+    }
+    // Upstream writes its CLI argument cache to ~/.vscode/argv.json whatever
+    // --user-data-dir and --extensions-dir say (microsoft/vscode#84808). That
+    // one file is tolerated; extensions or session state there are not.
+    let legacy = home.join(".vscode");
+    if legacy.exists() {
+        assert_eq!(
+            dir_entries(&legacy),
+            vec!["argv.json".to_string()],
+            "VS Code wrote more than its argv.json cache into {}",
+            legacy.display()
+        );
     }
 }
 

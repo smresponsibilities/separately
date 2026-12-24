@@ -16,12 +16,8 @@ executables:
 args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions, --disable-gpu]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-  # VS Code resolves .vscode/argv.json from os.homedir(), not --user-data-dir.
-  # Scope only the launched editor and its descendants, never the invoking shell.
-  HOME: "{profile_dir}"
-  USERPROFILE: "{profile_dir}"
 shareable_paths: [extensions, snippets, User/settings.json]
-caveats: [Integrated terminals inherit the profile home rather than the login home, Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported), Not yet verified on physical hardware]
+caveats: [VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json outside the profile (microsoft/vscode#84808), Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported), Not yet verified on physical hardware]
 
 verification:
   tier: untested

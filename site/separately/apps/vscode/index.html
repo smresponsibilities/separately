@@ -50,7 +50,7 @@ separately remove vscode work --purge
 </code></pre>
 <h2>Caveats</h2>
 <ul>
-<li>Integrated terminals inherit the profile home rather than the login home</li>
+<li>VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json outside the profile (microsoft/vscode#84808)</li>
 <li>Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported)</li>
 <li>Not yet verified on physical hardware</li>
 </ul>
