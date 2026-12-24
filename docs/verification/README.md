@@ -21,13 +21,16 @@ The four tiers are `untested` (no evidence; `verified_os: []`, `last_verified: n
 
 The real-app workflow uploads one schema-1 JSON per OS, distinct from canary tests.
 It records the VS Code version and the last completed stage, not a blanket
-platform verdict. Launch and reopen require a renderer log from that run and a lock
-owned by the active launcher. A second launch of the same profile and a purge
+platform verdict. Launch and reopen require a renderer log in a session absent
+from the prelaunch snapshot and a lock owned by the active launcher. Previous
+logs remain untouched, including if a Windows process still holds a file open. A second launch of the same profile and a purge
 during use must exit 30 without changing ownership or disturbing the other profile.
 After both editors exit, a purge must preserve the separately shared source.
 
-On Windows the receipt reports distinct visible AUMID windows. On Linux it
-reports process-owned X11 windows and the actual WM_CLASS comparison; a shared
+On Windows the receipt reports distinct visible AUMID windows. The final
+cleanup probes delete sharing after process shutdown, without mutating files,
+before single-attempt purge; a stuck handle is reported by relative path.
+On Linux the receipt reports process-owned X11 windows and the actual WM_CLASS comparison; a shared
 class is explicitly unsupported for grouping. On macOS both generated wrapper
 executables are used, but Dock/window grouping is not measured, so its window
 fields are null. None of these receipts verify physical hardware, real sign-in,

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -93,6 +94,7 @@ struct RunningApp {
     child: Child,
     profile: String,
     log: PathBuf,
+    prior_log_sessions: BTreeSet<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -425,61 +427,86 @@ fn log_text(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("<could not read log: {error}>"))
 }
 
-/// Windows releases the killed editor's log handles a moment after the process
-/// tree ends, so the archive rename can lose that race.
-fn archive_logs(data: &Path) {
-    let from = data.join("logs");
-    if !from.exists() {
-        return;
-    }
-    let to = data.join("logs-before-reopen");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        match fs::rename(&from, &to) {
-            Ok(()) => return,
-            Err(error) => {
-                if Instant::now() >= deadline {
-                    panic!("archive first launch logs at {}: {error}", from.display());
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
+fn log_session_dirs(root: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
+    let mut paths = BTreeSet::new();
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            paths.insert(entry.path());
         }
     }
+    Ok(paths)
 }
 
-fn has_new_renderer_log(logs: &Path) -> bool {
-    let children = |path: &Path| {
-        fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect::<Vec<_>>()
-    };
-    children(logs).into_iter().any(|session| {
-        children(&session).into_iter().any(|window| {
-            window
+fn has_new_renderer_log(logs: &Path, prior_sessions: &BTreeSet<PathBuf>) -> std::io::Result<bool> {
+    let now = log_session_dirs(logs)?;
+    for session in now.difference(prior_sessions) {
+        for window in log_session_dirs(session)? {
+            if window
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("window"))
-                && window.join("renderer.log").is_file()
-        })
-    })
+                // A new pathname must not attest an older renderer through a link.
+                && window
+                    .join("renderer.log")
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.file_type().is_file())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[test]
-fn stale_or_main_process_logs_cannot_prove_renderer_start() {
+fn stale_sessions_cannot_prove_renderer_start_even_with_live_open_files() {
     let tmp = TempTree::new();
     let logs = tmp.path().join("logs");
-    assert!(!has_new_renderer_log(&logs));
-    let session = logs.join("session");
-    fs::create_dir_all(session.join("window1")).unwrap();
-    fs::write(session.join("main.log"), "").unwrap();
-    assert!(!has_new_renderer_log(&logs));
-    fs::write(session.join("window1/renderer.log"), "").unwrap();
-    assert!(has_new_renderer_log(&logs));
-    fs::rename(&logs, tmp.path().join("logs-previous")).unwrap();
-    assert!(!has_new_renderer_log(&logs));
+    let old = logs.join("old-session/window1");
+    let old_unfinished = logs.join("old-unfinished/window1");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&old_unfinished).unwrap();
+    let still_open = File::create(old.join("renderer.log")).unwrap();
+    let prior_sessions = log_session_dirs(&logs).unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    fs::write(old_unfinished.join("renderer.log"), "").unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+
+    let fresh = logs.join("new-session/window1");
+    fs::create_dir_all(&fresh).unwrap();
+    fs::write(fresh.parent().unwrap().join("main.log"), "").unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    fs::write(fresh.join("renderer.log"), "").unwrap();
+    assert!(has_new_renderer_log(&logs, &prior_sessions).unwrap());
+    assert!(old.join("renderer.log").is_file());
+    drop(still_open);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_previous_renderer_is_not_fresh_renderer_evidence() {
+    let tmp = TempTree::new();
+    let logs = tmp.path().join("logs");
+    let old = logs.join("old-session/window1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("renderer.log"), "previous fixture").unwrap();
+    let prior_sessions = log_session_dirs(&logs).unwrap();
+
+    let new = logs.join("new-session/window1");
+    fs::create_dir_all(&new).unwrap();
+    let log = new.join("renderer.log");
+    std::os::unix::fs::symlink(old.join("renderer.log"), &log).unwrap();
+    assert!(!has_new_renderer_log(&logs, &prior_sessions).unwrap());
+
+    fs::remove_file(&log).unwrap();
+    fs::write(&log, "fresh fixture").unwrap();
+    assert!(has_new_renderer_log(&logs, &prior_sessions).unwrap());
 }
 
 fn wait_for_app(app: &mut RunningApp, base: &Path) {
@@ -499,7 +526,11 @@ fn wait_for_app(app: &mut RunningApp, base: &Path) {
             .and_then(|text| text.trim().parse::<u32>().ok());
         if pid == Some(app.child.id())
             && state_db.is_file()
-            && has_new_renderer_log(&profile_data(base, &app.profile).join("logs"))
+            && has_new_renderer_log(
+                &profile_data(base, &app.profile).join("logs"),
+                &app.prior_log_sessions,
+            )
+            .expect("inspect renderer logs without moving previous sessions")
         {
             return;
         }
@@ -530,6 +561,8 @@ fn spawn_vscode(
     log: &Path,
     options: LaunchOptions,
 ) -> RunningApp {
+    let prior_log_sessions = log_session_dirs(&profile_data(base, profile).join("logs"))
+        .expect("record previous VS Code sessions before launching");
     let file = File::create(log).expect("create VS Code launch log");
     let mut command;
     #[cfg(target_os = "macos")]
@@ -577,6 +610,7 @@ fn spawn_vscode(
         child: command.spawn().expect("launch separately run vscode"),
         profile: profile.to_string(),
         log: log.to_path_buf(),
+        prior_log_sessions,
     }
 }
 
@@ -1083,6 +1117,116 @@ fn parses_macos_process_rows() {
     assert_eq!(macos_process_row("not a process row"), None);
 }
 
+#[cfg(windows)]
+fn windows_delete_share_blocker(root: &Path) -> std::io::Result<Option<(PathBuf, i32)>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    const READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const SHARE_READ_WRITE_DELETE: u32 = 0x0000_0007;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000; // CreateFile requires this for directories.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const REPARSE_POINT: u32 = 0x0000_0400;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        // Ask the OS about DELETE sharing and read attributes without setting
+        // FILE_FLAG_DELETE_ON_CLOSE, changing permissions, or mutating files.
+        let handle = match fs::OpenOptions::new()
+            .access_mode(DELETE_ACCESS | READ_ATTRIBUTES)
+            .share_mode(SHARE_READ_WRITE_DELETE)
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(handle) => handle,
+            Err(error) => match error.raw_os_error() {
+                Some(code @ (32 | 33)) => return Ok(Some((path, code))),
+                _ if path != root && error.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => {
+                    return Err(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "could not check delete sharing at {}: {error}",
+                            path.display()
+                        ),
+                    ));
+                }
+            },
+        };
+        let metadata = handle.metadata()?;
+        drop(handle);
+        // Inspect the entry itself, never recurse through a link or junction.
+        if metadata.is_dir() && metadata.file_attributes() & REPARSE_POINT == 0 {
+            match fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        pending.push(entry?.path());
+                    }
+                }
+                Err(error) if path != root && error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn wait_for_windows_delete_sharing(root: &Path, profile: &str) {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(12);
+    let mut first_blocker = None;
+    loop {
+        let Some((path, code)) = windows_delete_share_blocker(root).unwrap_or_else(|error| {
+            panic!("Windows delete-sharing check failed for {profile}: {error}")
+        }) else {
+            println!(
+                "VS Code Windows {profile}: delete sharing ready after {} ms, first blocker: {first_blocker:?}",
+                started.elapsed().as_millis()
+            );
+            return;
+        };
+        let relative = path
+            .strip_prefix(root)
+            .expect("only profile entries are probed");
+        first_blocker.get_or_insert_with(|| (relative.to_path_buf(), code));
+        assert!(
+            Instant::now() < deadline,
+            "VS Code Windows {profile} still has a sharing blocker at {relative:?}: OS error {code}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_delete_sharing_distinguishes_an_open_log_from_a_blocking_handle() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = TempTree::new();
+    let logs = tmp.path().join("logs/window1");
+    fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("renderer.log");
+    fs::write(&log, "untouched fixture").unwrap();
+    let blocked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&log)
+        .unwrap();
+    assert_eq!(
+        windows_delete_share_blocker(tmp.path()).unwrap(),
+        Some((log.clone(), 32))
+    );
+    drop(blocked);
+    let shared = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(7)
+        .open(&log)
+        .unwrap();
+    assert_eq!(windows_delete_share_blocker(tmp.path()).unwrap(), None);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "untouched fixture");
+    drop(shared);
+}
+
 #[cfg(target_os = "linux")]
 fn wait_for_no_proxy_processes() {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1383,11 +1527,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     #[cfg(target_os = "linux")]
     wait_for_no_proxy_processes();
 
-    // The old state DB is intentionally preserved. Archive only generated logs
-    // in this disposable fixture so yesterday's renderer cannot pass reopen.
-    for profile in [ALPHA, BETA] {
-        archive_logs(&profile_data(base.path(), profile));
-    }
+    // The vendor's session log names have one-second granularity. Let a
+    // fresh session be distinguishable without moving or deleting old logs
+    // (Windows can still have a transient open file handle after taskkill).
+    thread::sleep(Duration::from_millis(1_100));
     let alpha_restart_log = base.path().join("vscode-alpha-restart.log");
     let beta_restart_log = base.path().join("vscode-beta-restart.log");
     let mut alpha_restarted = spawn_vscode(
@@ -1472,6 +1615,21 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     assert!(diverged_text.contains("diverged"), "{diverged_text}");
 
     for profile in [ALPHA, BETA] {
+        #[cfg(windows)]
+        {
+            // taskkill reports termination before every file handle is
+            // guaranteed to be available to remove. Wait for the boundary
+            // without retrying or weakening the actual purge command.
+            wait_for_windows_delete_sharing(
+                &base.path().join("profiles/vscode").join(profile),
+                profile,
+            );
+            receipt.record(if profile == ALPHA {
+                "alpha_delete_sharing_ready"
+            } else {
+                "beta_delete_sharing_ready"
+            });
+        }
         let removed = base_command(base.path(), &xdg, &apps)
             .args(["remove", "vscode", profile, "--purge"])
             .output()
