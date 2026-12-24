@@ -36,6 +36,7 @@ fn fixture(id: &str) -> Recipe {
         name: "Fixture".into(),
         status: Status::Untested,
         oauth_mode: OauthMode::None,
+        verification: Verification::default(),
         oauth_scheme: String::new(),
         reason: String::new(),
         detect: BTreeMap::new(),
@@ -50,7 +51,7 @@ fn fixture(id: &str) -> Recipe {
 }
 
 fn valid_text() -> String {
-    "schema: 1\nid: x\nname: X\nstatus: untested\noauth_mode: none\nexecutables:\n  linux: [x]\ndetect:\n  linux: [x]\n"
+    "schema: 1\nid: x\nname: X\nstatus: untested\noauth_mode: none\nverification:\n  tier: untested\n  verified_os: []\n  last_verified: null\nexecutables:\n  linux: [x]\ndetect:\n  linux: [x]\n"
         .to_string()
 }
 
@@ -127,7 +128,7 @@ fn invalid_recipe_names_field_and_line() {
             .unwrap_err();
     assert!(matches!(
         meta,
-        Failure::InvalidInput { ref field, line: 6, .. } if field == "args"
+        Failure::InvalidInput { ref field, line: 10, .. } if field == "args"
     ));
 
     let unknown =
@@ -140,13 +141,13 @@ fn invalid_recipe_names_field_and_line() {
     let bad_os = parse_recipe(&valid_text().replace("linux:", "freebsd:")).unwrap_err();
     assert!(matches!(
         bad_os,
-        Failure::InvalidInput { ref field, line: 7, .. } if field == "freebsd"
+        Failure::InvalidInput { ref field, line: 11, .. } if field == "freebsd"
     ));
 
     let empty_exec = parse_recipe(&valid_text().replace("linux: [x]", "linux: []")).unwrap_err();
     assert!(matches!(
         empty_exec,
-        Failure::InvalidInput { ref field, line: 7, .. } if field == "linux"
+        Failure::InvalidInput { ref field, line: 11, .. } if field == "linux"
     ));
 
     let dup_key = parse_recipe(&valid_text().replace("name: X\n", "name: X\nid: y\n")).unwrap_err();
@@ -159,6 +160,107 @@ fn invalid_recipe_names_field_and_line() {
     let dup = validate_set(&[r.clone(), r]).unwrap_err();
     assert_eq!(dup.code(), 12);
     assert!(matches!(dup, Failure::InvalidInput { ref field, .. } if field == "id"));
+}
+
+#[test]
+fn verification_metadata_is_required_valid_and_consistent() {
+    let recipe = parse_recipe(&valid_text()).unwrap();
+    assert_eq!(recipe.verification.tier, VerificationTier::Untested);
+    assert!(recipe.verification.verified_os.is_empty());
+    assert!(recipe.verification.last_verified.is_none());
+
+    let ci = valid_text()
+        .replace("tier: untested", "tier: ci_real_app")
+        .replace("verified_os: []", "verified_os: [windows, linux, macos]")
+        .replace("last_verified: null", "last_verified: 2026-12");
+    let parsed = parse_recipe(&ci).unwrap();
+    assert_eq!(parsed.verification.tier, VerificationTier::CiRealApp);
+    for tier in ["ci_canary", "ci_real_app", "physical_verified"] {
+        let text = ci.replace("tier: ci_real_app", &format!("tier: {tier}"));
+        assert_eq!(
+            parse_recipe(&text).unwrap().verification.tier.as_str(),
+            tier
+        );
+    }
+    assert_eq!(
+        parsed.verification.verified_os,
+        vec![
+            "windows".to_string(),
+            "linux".to_string(),
+            "macos".to_string()
+        ]
+    );
+    assert_eq!(
+        parsed.verification.last_verified.as_deref(),
+        Some("2026-12")
+    );
+
+    let block = "verification:\n  tier: untested\n  verified_os: []\n  last_verified: null\n";
+    let missing = parse_recipe(&valid_text().replace(block, "")).unwrap_err();
+    assert!(matches!(missing, Failure::InvalidInput { ref field, .. } if field == "verification"));
+    let bad_tier =
+        parse_recipe(&valid_text().replace("tier: untested", "tier: manual")).unwrap_err();
+    assert!(
+        matches!(bad_tier, Failure::InvalidInput { ref field, .. } if field == "verification.tier")
+    );
+    let bad_os = parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [freebsd]"))
+        .unwrap_err();
+    assert!(
+        matches!(bad_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os")
+    );
+    let duplicate_os =
+        parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux, linux]"))
+            .unwrap_err();
+    assert!(
+        matches!(duplicate_os, Failure::InvalidInput { ref field, .. } if field == "verification.verified_os")
+    );
+    let bad_month =
+        parse_recipe(&valid_text().replace("last_verified: null", "last_verified: 2026-13"))
+            .unwrap_err();
+    assert!(
+        matches!(bad_month, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified")
+    );
+    let quoted_null =
+        parse_recipe(&valid_text().replace("last_verified: null", "last_verified: \"null\""))
+            .unwrap_err();
+    assert!(
+        matches!(quoted_null, Failure::InvalidInput { ref field, .. } if field == "verification.last_verified")
+    );
+    let untested_with_evidence =
+        parse_recipe(&valid_text().replace("verified_os: []", "verified_os: [linux]")).unwrap_err();
+    assert!(
+        matches!(untested_with_evidence, Failure::InvalidInput { ref field, .. } if field == "verification")
+    );
+    let verified_without_evidence =
+        parse_recipe(&valid_text().replace("tier: untested", "tier: ci_canary")).unwrap_err();
+    assert!(
+        matches!(verified_without_evidence, Failure::InvalidInput { ref field, .. } if field == "verification")
+    );
+
+    for recipe in builtin_recipes() {
+        if recipe.id == "vscode" {
+            // Promoted by the real-app E2E once all three OS lanes passed.
+            assert_eq!(recipe.verification.tier, VerificationTier::CiRealApp);
+            assert_eq!(
+                recipe.verification.verified_os,
+                vec![
+                    "windows".to_string(),
+                    "linux".to_string(),
+                    "macos".to_string()
+                ]
+            );
+            assert!(recipe.verification.last_verified.is_some());
+            continue;
+        }
+        assert_eq!(
+            recipe.verification.tier,
+            VerificationTier::Untested,
+            "{}",
+            recipe.id
+        );
+        assert!(recipe.verification.verified_os.is_empty(), "{}", recipe.id);
+        assert!(recipe.verification.last_verified.is_none(), "{}", recipe.id);
+    }
 }
 
 #[test]
@@ -369,7 +471,10 @@ fn link_share_symlink_and_guard() {
 #[test]
 fn launcher_generators() {
     let r = find_recipe("discord").unwrap();
-    let entry = desktop_entry(&r, "alt", &PathBuf::from("/tmp/icon.svg"));
+    let icon = PathBuf::from("/tmp/icon.svg");
+    let entry = desktop_entry(&r, "alt", &icon, &std::env::current_exe().unwrap()).unwrap();
+    assert!(entry.contains("\nTryExec="));
+    assert!(desktop_entry(&r, "alt", &icon, std::path::Path::new("separately")).is_err());
     assert!(entry.contains("StartupWMClass=separately-discord-alt"));
     assert!(macos_plist(&r, "alt").contains("com.separately.discord.alt"));
     assert!(windows_launcher(&r, "alt").contains("experimental"));
@@ -436,7 +541,14 @@ fn bundled_recipes_conform_to_the_exported_schema() {
     let facts = schema_facts(include_str!("../schemas/recipe-v1.schema.json")).unwrap();
     assert_eq!(
         facts.required,
-        vec!["schema", "id", "name", "status", "oauth_mode"]
+        vec![
+            "schema",
+            "id",
+            "name",
+            "status",
+            "oauth_mode",
+            "verification"
+        ]
     );
     assert_eq!(
         facts.properties,
@@ -455,11 +567,21 @@ fn bundled_recipes_conform_to_the_exported_schema() {
             "sensitive_paths",
             "shareable_paths",
             "status",
+            "verification",
             "window_stamp"
         ]
     );
     assert_eq!(facts.status, vec!["untested", "tested", "unsupported"]);
     assert_eq!(facts.oauth_mode, vec!["none", "loopback", "custom-scheme"]);
+    assert_eq!(
+        facts.verification_required,
+        vec!["tier", "verified_os", "last_verified"]
+    );
+    assert_eq!(
+        facts.verification_tier,
+        vec!["untested", "ci_canary", "ci_real_app", "physical_verified"]
+    );
+    assert_eq!(facts.verification_os, vec!["windows", "linux", "macos"]);
     for r in builtin_recipes() {
         let status = match r.status {
             Status::Untested => "untested",
@@ -598,12 +720,22 @@ fn docs_generator_escapes_fields_and_is_deterministic() {
     assert!(page.contains("&lt;img src=x onerror=1&gt;"), "{page}");
     assert!(page.contains("&lt;1&gt;"), "{page}");
     assert!(page.contains("window_stamp: true"), "{page}");
+    assert!(
+        page.contains("<strong>Verification Tier:</strong> <code>untested</code>"),
+        "{page}"
+    );
+    assert!(page.contains("<strong>Verified OS:</strong> —"), "{page}");
+    assert!(page.contains("<strong>Last Verified:</strong> —"), "{page}");
     assert!(page.contains("separately add docs-app work"), "{page}");
     assert!(
         page.contains("separately link docs-app work --share &#39;a b&#39;\\&#39;&#39;c&#39;"),
         "{page}"
     );
     let md = docs.get("docs/generated/compatibility.md").unwrap();
+    assert!(
+        md.contains("Verification Tier | Verified OS | Last Verified"),
+        "{md}"
+    );
     assert!(md.contains("&lt;script&gt;"), "{md}");
     assert!(md.contains("| A&amp;B"), "{md}");
     assert!(!md.contains("<script>\"'</script>"), "{md}");

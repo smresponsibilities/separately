@@ -4,11 +4,23 @@ This is the release runbook for Separately. It covers the 10-minute physical
 acceptance matrix before tagging, SignPath Foundation OSS code-signing
 onboarding, and the exact tag-and-release sequence.
 
+## Verification tiers
+
+Every recipe records a `verification` tier and evidence OSes. The tiers are:
+
+- `untested`: no verification evidence; `verified_os: []` and `last_verified: null`.
+- `ci_canary`: the canary integration suite passed in CI on the listed OSes.
+- `ci_real_app`: a real-app E2E suite passed in CI on the listed OSes.
+- `physical_verified`: the physical-machine checklist passed and its evidence is recorded in `docs/verification/`.
+
+CI can promote a recipe to `ci_canary` or `ci_real_app`, but CI never promotes a recipe to `physical_verified`. Keep exact third-party app versions in verification evidence logs, never in recipe YAML.
+
 ## 1. Pre-tag: 10-minute physical acceptance matrix
 
-Run this on real machines before creating a `v*.*.*` tag. Recipes are honest
-about being `untested` until they pass here; flip a recipe to `tested` only when
-its row passes and the caveats are updated.
+Run this on real machines before creating a `v*.*.*` tag. Promote a recipe to
+`physical_verified` only after its row passes and the evidence template in
+[`docs/verification/README.md`](verification/README.md) is completed. Update
+`verified_os` and `last_verified` from that record.
 
 ### Windows 11
 
@@ -101,9 +113,10 @@ signing. Separately is set up for the free
 
 ## 3. Tag-and-release sequence
 
-1. Make sure `main` is green on all four checks (`fmt`, `ubuntu-latest`,
-   `windows-latest`, `macos-latest`) and that the physical acceptance matrix
-   above is recorded in the PR/issue notes.
+1. Make sure `main` is green on all four CI checks (`fmt`, `ubuntu-latest`,
+   `windows-latest`, `macos-latest`) and all required real-app E2E OS jobs pass.
+   Record physical acceptance evidence using the verification template before
+   promoting a recipe to `physical_verified`; CI cannot make that promotion.
 2. Run the release rehearsal from `main` (or the release PR branch) with
    **Actions → release → Run workflow** (`rehearsal: true`, `version: 0.3.0`).
    Confirm in the `assemble` job summary:

@@ -469,8 +469,8 @@ jobs:
 
   publish:
     name: publish
-    needs: [meta, assemble]
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.meta.outputs.rehearsal == 'false' }}
+    needs: [meta, assemble, validate-homebrew, validate-scoop, validate-winget]
+    if: ${{ success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.meta.outputs.rehearsal == 'false' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

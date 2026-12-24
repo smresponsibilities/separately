@@ -4,7 +4,7 @@
   "title": "Separately recipe v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "id", "name", "status", "oauth_mode"],
+  "required": ["schema", "id", "name", "status", "oauth_mode", "verification"],
   "properties": {
     "schema": {
       "const": 1
@@ -22,6 +22,49 @@
     },
     "oauth_mode": {
       "enum": ["none", "loopback", "custom-scheme"]
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "verified_os", "last_verified"],
+      "properties": {
+        "tier": {
+          "enum": ["untested", "ci_canary", "ci_real_app", "physical_verified"]
+        },
+        "verified_os": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["windows", "linux", "macos"]
+          }
+        },
+        "last_verified": {
+          "oneOf": [
+            { "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "tier": { "const": "untested" } } },
+          "then": {
+            "properties": {
+              "verified_os": { "maxItems": 0 },
+              "last_verified": { "type": "null" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "tier": { "enum": ["ci_canary", "ci_real_app", "physical_verified"] } } },
+          "then": {
+            "properties": {
+              "verified_os": { "minItems": 1 },
+              "last_verified": { "type": "string" }
+            }
+          }
+        }
+      ]
     },
     "oauth_scheme": {
       "type": "string"

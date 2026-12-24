@@ -10,10 +10,16 @@ detect:
   windows: [%LOCALAPPDATA%/Programs/Microsoft VS Code]
 executables:
   linux: [code]
-  macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Electron]
+  # Official 1.151.1 declares Code; older stable bundles used Electron.
+  macos: [/Applications/Visual Studio Code.app/Contents/MacOS/Code, /Applications/Visual Studio Code.app/Contents/MacOS/Electron]
   windows: [Code.exe]
-args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions]
+args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions, --disable-gpu]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
-shareable_paths: [extensions, snippets]
-caveats: [Not yet tested on a real install]
+shareable_paths: [extensions, snippets, User/settings.json]
+caveats: [VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json outside the profile (microsoft/vscode#84808), Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported), Not yet verified on physical hardware]
+
+verification:
+  tier: ci_real_app
+  verified_os: [windows, linux, macos]
+  last_verified: "2026-12"

@@ -4,10 +4,11 @@ Proprietary apps (Discord, Claude, Cursor) cannot be bundled or logged into insi
 
 ## Layer 1 — Unit and schema tests (offline, every commit)
 
-- **Recipe conformance.** Every bundled recipe validates against `schemas/recipe-v1.schema.json`; a test parses the schema and pins its required keys, closed key set and enums to the Rust validator, and every recipe's `status`/`oauth_mode` must exist in those enums. The parser itself enforces unique `id`, slug ids, known OSes, no unescaped shell metacharacters in `args`, and mandatory `status`, `oauth_mode` and `detect`.
+- **Recipe conformance.** Every bundled recipe validates against `schemas/recipe-v1.schema.json`; tests pin required keys, closed key sets, status/OAuth enums, and four-tier verification metadata to the Rust validator. The parser enforces unique `id`, slug ids, known OSes, no unescaped shell metacharacters in `args`, and consistent `verification` fields. Recipe tiers are `untested`, `ci_canary`, `ci_real_app`, and `physical_verified`; CI never promotes a recipe to `physical_verified`.
 - **Golden command snapshots.** `plan_json` is pinned to one golden JSON line (keys sorted: `app`, `args`, `binary`, `data_dir`, `env`, `isolation_mode`, `oauth_mode`, `profile`), and the CLI must emit the same bytes for `plan` and `run --dry-run --json`. Argument order is part of the contract: `bubblewrap` binds in sequence, so a reordered bind is a behaviour change and must fail.
 - **Icon determinism.** Hash generated `.ico`/`.png` output from a fixed synthetic PNG fixture, so Windows, Linux, and macOS runners produce the same bytes.
 - **Denylist tests.** `separately link` rejects path traversal (`../Cookies`), symlink escapes, and auth/cookie files on every OS path separator.
+- **Docs generator.** `docs-gen` reads any `recipes/*.yaml` directory, renders the compatibility matrix and one page per app, updates them with `--out`, and exits `12` when `--check` finds drift.
 
 ## Layer 2 — Canary app integration harness (in CI)
 
@@ -25,15 +26,18 @@ Scenarios asserted in CI (`tests/canary.rs`):
 | 3 | `separately remove cursor p1 --purge` while `p1` runs | Refused with exit `30` (`PROFILE_LOCKED`) |
 | 4 | `separately remove cursor p1 --purge` after `p1` exits | `p1` data dir gone, `p2` and its `token.txt` untouched |
 
-## Layer 3 — OS artifact and sandbox verification (headless CI)
+## Layer 3 — OS artifact and real-app verification (headless CI)
 
 - **`windows-latest`** — parse generated `.lnk` files through Shell COM (`IPropertyStore`) and assert `PKEY_AppUserModel_ID` and `RelaunchCommand` match the profile; assert `HKCU\Software\Classes\AppUserModelId\` is cleaned on `--purge`.
-- **`ubuntu-latest`** — run `desktop-file-validate` on generated `.desktop` files; launch the canary under real `bwrap` with `xvfb-run` and assert `$REAL_HOME/.ssh` and `$REAL_HOME/.config/secret` return `ENOENT`.
+- **`ubuntu-latest`** — run `desktop-file-validate` on generated `.desktop` files; launch the canary under real `bwrap` and assert a host-side sentinel returns `ENOENT` while profile data remains readable; launch a generated desktop entry through real `gio` from a `PATH` without Cargo and assert a moved binary fails closed instead of falling back to a same-named command.
 - **`macos-latest`** — `plutil -lint` every generated wrapper `Info.plist` and assert unique `CFBundleIdentifier` values.
+- **Real VS Code E2E (`.github/workflows/e2e.yml`)** — the official portable editor launches twice through `separately`: each instance reads and persists its own profile; share/link/diff, sandbox host-sentinel denial, and purge are checked. Windows requires two distinct live AppUserModelIDs on launch and reopen. The Linux X11 lane requires two distinct visible windows whose synthetic titles match the intended profile and whose owner PIDs descend from the current launcher. A persisted state DB or a similarly titled outside window cannot pass. The macOS lane validates its generated launcher and app profile state separately. Before the first launch it refuses `VSCODE_APPDATA`/`VSCODE_PORTABLE` overrides without creating shared data, and reopen evidence requires a renderer log in a session absent from the pre-launch snapshot without moving or deleting old logs.
+- **Linux VS Code taskbar grouping is a separate capability, not certified by the isolation lane.** The stock portable editor sets its package desktop name (`code.desktop`) at startup, overriding `CHROME_DESKTOP` and leaving both windows with `WM_CLASS=code` despite different profiles. The Linux job reports `unsupported-shared-class` in that case, and reports `unverified-no-class` if either class is missing. Set `SEPARATELY_E2E_REQUIRE_DISTINCT_X11_CLASSES=1` when using the same harness to test a grouping-required configuration: either outcome fails that stricter check. No claim about installed packages, Wayland, or physical taskbars follows from this lane.
+- Advance only the features measured: `ci_real_app` requires the isolation job green on every OS listed in that recipe's `verified_os` (see [ROADMAP.md](../ROADMAP.md)), not a passed taskbar-grouping gate. An OS whose lane has not run stays out of `verified_os`. Record exact app versions with the evidence, and leave physical verification separate.
 
 ## Layer 4 — Physical machine acceptance matrix (pre-release tag gate)
 
-CI proves isolation mechanics, not desktop UX. Ten minutes, real Windows 11 and a Wayland Linux machine, against VS Code, Discord, and Claude Desktop:
+CI real-app E2E proves automated launch and isolation mechanics, not physical desktop UX. Ten minutes, real Windows 11 and a Wayland Linux machine, against VS Code, Discord, and Claude Desktop:
 
 1. Pin Profile 1 and Profile 2 to the taskbar/dock, close both, reopen from the pinned icons — they must stay separate and open the right accounts.
 2. Start an OAuth login in Profile 2 while Profile 1 runs — the warning or flow must match the documented caveat.

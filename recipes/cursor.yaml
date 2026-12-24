@@ -17,3 +17,8 @@ env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
 shareable_paths: [extensions, keybindings]
 caveats: [Electron user-data-dir isolation; not yet tested on a real install]
+
+verification:
+  tier: untested
+  verified_os: []
+  last_verified: null

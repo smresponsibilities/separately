@@ -1,5 +1,6 @@
 use crate::{desktop_entry, Failure, Recipe};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,7 +74,20 @@ pub fn write_launcher(
     profile: &str,
     icon: &Path,
 ) -> std::io::Result<PathBuf> {
-    let entry = desktop_entry(recipe, profile, icon);
+    let executable = std::env::current_exe()?;
+    let metadata = fs::metadata(&executable).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("installed Separately executable is missing or unreadable: {error}"),
+        )
+    })?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "installed Separately path is not an executable file",
+        ));
+    }
+    let entry = desktop_entry(recipe, profile, icon, &executable)?;
     fs::write(profile_copy(dir, recipe, profile), &entry)?;
     let installed = launcher_path(dir, recipe, profile);
     if let Some(parent) = installed.parent() {
