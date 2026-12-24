@@ -737,7 +737,7 @@ fn process_parent(stat: &str) -> Option<u32> {
     fields.split_whitespace().nth(1)?.parse().ok()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn belongs_to_launcher(mut pid: u32, launcher: u32, parent: impl Fn(u32) -> Option<u32>) -> bool {
     for _ in 0..64 {
         if pid < 2 {
@@ -931,10 +931,11 @@ fn linux_process_snapshot() -> std::collections::BTreeMap<u32, (char, u32, u64)>
         .collect()
 }
 
-/// bwrap can give its editor a separate process group. Parent exit is not
-/// proof the editor is gone. Wait for the originally owned process identities
-/// to exit (a zombie has already released files) and for no live process to
-/// name this disposable profile as its data directory. Do not retry purge.
+/// Parent exit is not proof the editor is gone: bwrap can give Linux children a
+/// separate process group and Electron helpers (including crashpad) can outlive
+/// the launcher on macOS. Wait for the originally owned process identities to
+/// exit (a zombie has already released files) and for no live process to name
+/// this disposable profile as its data directory. Do not retry purge.
 fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
     let _ = base;
     #[cfg(target_os = "linux")]
@@ -949,6 +950,23 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
             })
             .map(|(pid, (_, _, started))| (*pid, *started))
             .collect::<Vec<_>>()
+    };
+    #[cfg(target_os = "macos")]
+    let owned: std::collections::BTreeSet<u32> = {
+        let parents: std::collections::BTreeMap<u32, u32> = macos_process_snapshot()
+            .iter()
+            .filter_map(|line| {
+                let (pid, parent, _) = macos_process_row(line)?;
+                Some((pid, parent))
+            })
+            .collect();
+        parents
+            .keys()
+            .copied()
+            .filter(|pid| {
+                belongs_to_launcher(*pid, app.child.id(), |pid| parents.get(&pid).copied())
+            })
+            .collect()
     };
     app.stop();
     #[cfg(target_os = "linux")]
@@ -984,6 +1002,70 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
             thread::sleep(Duration::from_millis(100));
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let fixture_path = base.path().to_string_lossy().into_owned();
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let lingering: Vec<_> = macos_process_snapshot()
+                .iter()
+                .filter_map(|line| {
+                    let (pid, _, state) = macos_process_row(line)?;
+                    if state == 'Z' {
+                        return None;
+                    }
+                    (owned.contains(&pid) || line.contains(fixture_path.as_str())).then_some(pid)
+                })
+                .collect();
+            if lingering.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "VS Code {} still owns processes after stop: {lingering:?}",
+                app.profile
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_row(line: &str) -> Option<(u32, u32, char)> {
+    let mut fields = line.split_whitespace();
+    let pid = fields.next()?.parse().ok()?;
+    let parent = fields.next()?.parse().ok()?;
+    let state = fields.next()?.chars().next()?;
+    Some((pid, parent, state))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_snapshot() -> Vec<String> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,stat=,command="])
+        .output()
+        .expect("list macOS processes");
+    assert!(
+        output.status.success(),
+        "list macOS processes: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn parses_macos_process_rows() {
+    assert_eq!(
+        macos_process_row("  42     7 S+   /Applications/Code --user-data-dir=/tmp/x"),
+        Some((42, 7, 'S'))
+    );
+    assert_eq!(macos_process_row("not a process row"), None);
 }
 
 #[cfg(target_os = "linux")]
