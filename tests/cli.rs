@@ -288,3 +288,70 @@ fn version_flag_prints_the_package_version() {
     assert!(text.starts_with("separately "), "{text}");
     assert!(text.trim().ends_with(env!("CARGO_PKG_VERSION")), "{text}");
 }
+
+#[test]
+fn vscode_refuses_known_shared_data_overrides_without_touching_data() {
+    let h = home("vscode-profile-overrides");
+    assert_eq!(code(&call(&h, &["add", "vscode", "work"])), 0);
+    let archive = h.join("portable VS Code");
+    let (binary, product, marker) = if cfg!(target_os = "macos") {
+        let bundle = archive.join("Visual Studio Code.app");
+        (
+            bundle.join("Contents/MacOS/Code"),
+            bundle.join("Contents/Resources/app/product.json"),
+            archive.join("code-portable-data"),
+        )
+    } else {
+        (
+            archive.join(if cfg!(windows) { "Code.exe" } else { "code" }),
+            archive.join("resources/app/product.json"),
+            archive.join("data"),
+        )
+    };
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(product.parent().unwrap()).unwrap();
+    std::fs::write(&binary, b"not a runnable file").unwrap();
+    std::fs::write(product, "{}").unwrap();
+    let args = [
+        "run",
+        "vscode",
+        "work",
+        "--binary-path",
+        binary.to_str().unwrap(),
+    ];
+    let command = |verb: &str| {
+        let mut cmd = bin();
+        cmd.arg(verb)
+            .args(&args[1..])
+            .env("SEPARATELY_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &h)
+            .env_remove("VSCODE_PORTABLE")
+            .env_remove("VSCODE_APPDATA")
+            .env_remove("VSCODE_DEV");
+        cmd
+    };
+
+    let clean = command("plan").output().unwrap();
+    assert_eq!(code(&clean), 0, "{}", stderr(&clean));
+    for var in ["VSCODE_PORTABLE", "VSCODE_APPDATA", "VSCODE_DEV"] {
+        for verb in ["run", "plan"] {
+            let refused = command(verb)
+                .env(var, "private-marker-not-for-output")
+                .output()
+                .unwrap();
+            assert_eq!(code(&refused), 11, "{}", stderr(&refused));
+            assert!(stderr(&refused).contains(var));
+            assert!(!stderr(&refused).contains("private-marker-not-for-output"));
+        }
+    }
+    std::fs::create_dir_all(&marker).unwrap();
+    let sentinel = marker.join("existing-settings");
+    std::fs::write(&sentinel, b"keep these bytes").unwrap();
+    for verb in ["run", "plan"] {
+        let refused = command(verb).output().unwrap();
+        assert_eq!(code(&refused), 11, "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("Portable Mode"));
+    }
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"keep these bytes");
+    assert!(!h.join("profiles/vscode/work/lock").exists());
+}
