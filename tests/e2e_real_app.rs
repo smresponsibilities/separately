@@ -1004,7 +1004,9 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let fixture_path = base.to_string_lossy().into_owned();
+        let data_path = profile_data(base, &app.profile)
+            .to_string_lossy()
+            .into_owned();
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             let lingering: Vec<_> = macos_process_snapshot()
@@ -1014,7 +1016,7 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
                     if state == 'Z' {
                         return None;
                     }
-                    (owned.contains(&pid) || line.contains(fixture_path.as_str())).then_some(pid)
+                    (owned.contains(&pid) || line.contains(data_path.as_str())).then_some(pid)
                 })
                 .collect();
             if lingering.is_empty() {
