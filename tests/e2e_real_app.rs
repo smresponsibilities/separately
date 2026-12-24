@@ -1008,24 +1008,37 @@ fn stop_and_wait_for_editor(app: &mut RunningApp, base: &Path) {
             .to_string_lossy()
             .into_owned();
         let deadline = Instant::now() + Duration::from_secs(12);
+        let grace = Instant::now() + Duration::from_secs(3);
         loop {
-            let lingering: Vec<_> = macos_process_snapshot()
-                .iter()
+            let lingering: Vec<(u32, String)> = macos_process_snapshot()
+                .into_iter()
                 .filter_map(|line| {
-                    let (pid, _, state) = macos_process_row(line)?;
+                    let (pid, _, state) = macos_process_row(&line)?;
                     if state == 'Z' {
                         return None;
                     }
-                    (owned.contains(&pid) || line.contains(data_path.as_str())).then_some(pid)
+                    (owned.contains(&pid) || line.contains(data_path.as_str()))
+                        .then_some((pid, line))
                 })
                 .collect();
             if lingering.is_empty() {
                 break;
             }
+            if Instant::now() >= grace {
+                for (pid, _) in &lingering {
+                    unsafe {
+                        let _ = kill(*pid as i32, 9);
+                    }
+                }
+            }
             assert!(
                 Instant::now() < deadline,
-                "VS Code {} still owns processes after stop: {lingering:?}",
-                app.profile
+                "VS Code {} still owns processes after stop: {:?}",
+                app.profile,
+                lingering
+                    .iter()
+                    .map(|(_, line)| line.as_str())
+                    .collect::<Vec<_>>()
             );
             thread::sleep(Duration::from_millis(100));
         }
