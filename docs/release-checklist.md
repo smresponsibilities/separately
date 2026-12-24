@@ -15,6 +15,21 @@ Every recipe records a `verification` tier and evidence OSes. The tiers are:
 
 CI can promote a recipe to `ci_canary` or `ci_real_app`, but CI never promotes a recipe to `physical_verified`. Keep exact third-party app versions in verification evidence logs, never in recipe YAML.
 
+### Linux x86-64 package acceptance
+
+CI packages the same locked release binary twice, crossing a wall-clock
+second and varying the caller's umask. Both tar.gz and .deb must match
+byte-for-byte. Their timestamps use the Git commit epoch; ownership, modes,
+and compression are fixed for the same toolchain. This is not a claim about
+independently versioned compilers or compression tools.
+
+The release workflow checks the exact Linux candidates before upload: inventory,
+license and instructions, package name/version/architecture, executable bytes,
+and an unpacked CLI profile lifecycle in a temporary home (`list`, `add`,
+`plan`, `run --dry-run`, `remove --purge`). No system package is installed
+and no vendor app or account is opened. This does not replace the physical
+checks below or prove packaging on Windows/macOS.
+
 ## 1. Pre-tag: 10-minute physical acceptance matrix
 
 Run this on real machines before creating a `v*.*.*` tag. Promote a recipe to
