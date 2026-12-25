@@ -15,10 +15,17 @@ Every failure maps to one code and one remediation line on stderr. Success print
 | `13` | `STORE_CORRUPT` | `profiles.json` is unreadable or invalid; moved aside to `profiles.json.corrupt.<epoch>.bak` and reported, never overwritten |
 | `20` | `APP_UNSUPPORTED` | Recipe is `unsupported` (MS Teams, sandboxed App Store container). Refuse rather than corrupt the primary session |
 | `21` | `ISOLATION_BREACH_RISK` | Auth/cookie path linked, or a purge target resolving outside the managed root. Hard fail; `--purge` never deletes outside the root |
+| `22` | `PROBE_LEAK_DETECTED` | Probe wrote files into the decoy home outside `{profile_dir}` (or breached a sandbox sentinel); report lists every leaked relative path and byte size |
+| `23` | `PROBE_SINGLE_INSTANCE_COLLAPSE` | Second concurrent probe instance exited or handed off to the first instead of staying alive with its own PID and state |
+| `24` | `PROBE_INCONCLUSIVE` | App crashed before bootstrapping state, wrote zero files to `{profile_dir}`, or timed out before stabilizing |
 | `30` | `PROFILE_LOCKED` | Profile running during `remove --purge` or migration; no destructive delete while PIDs are live |
 | `31` | `PARTIAL_SETUP_ROLLED_BACK` | Shortcut, icon, or `profiles.json` write failed mid-create; all artifacts from that attempt were removed |
 
 Codes are part of the public interface: scripts and the tray branch on them, so they are never renumbered. New classes take new codes. `2` is reserved for CLI usage errors.
+
+Codes `22`, `23`, and `24` are the probe-verification classes defined by
+`separately probe` in [docs/roadmap-v0.4.md](roadmap-v0.4.md). They are reserved
+now so scripts can rely on them once the probe ladder lands.
 
 Sketch of the shape that makes this enforceable instead of aspirational:
 

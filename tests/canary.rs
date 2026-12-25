@@ -6,6 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn home(name: &str) -> PathBuf {
+    common::isolated_host_dirs();
     let d = std::env::temp_dir().join(format!("separately-canary-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();

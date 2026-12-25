@@ -45,3 +45,15 @@ CI real-app E2E proves automated launch and isolation mechanics, not physical de
 3. Update the upstream app — Profile 2 must still launch without rebuilding.
 
 No release tag without this checklist passing and its result recorded in the release notes.
+
+## Milestone 5 probe verification matrix (v0.4.0)
+
+| Ticket | Command to run | Green progress signal | Exact failure signal |
+| --- | --- | --- | --- |
+| SEP-044 | `cargo test --workspace && separately docs-gen --check` | Clean `docs/verification/` tier alignment; zero host launcher files touched; native `\` paths on Windows | Exit `12` on `docs-gen --check`; mixed `/` in Windows `plan --json` |
+| SEP-050 | `cargo test --test probe_fingerprint` | Deterministic `ProbeFingerprint` JSON for all 8 fixture types | Wrong framework, missing OAuth scheme, or `_MASReceipt`/Flatpak not returning exit `20` |
+| SEP-051 | `cargo test --test probe_verify` | Canary app passes all 4 phases (0 leaks, 0 orphans); simulated leaks/collapses/no-writes return exact codes | Exit `22` (leaked path listed), `23` (collapse detected), `24` (inconclusive/timeout), or host `$HOME` modified |
+| SEP-052 | `cargo test --test probe_ladder` | Ladder skips failing Tier 1, passes Tier 2, writes valid `tier: untested` YAML usable by `add`/`run` | Broken YAML emitted, `shareable_paths` non-empty, or recipe written despite all candidates failing |
+| SEP-053 | `cargo test --workspace` plus OS CI jobs | `os_checks` report Job/HWND (Windows), bwrap sentinel (Linux), cfprefsd/entitlements (macOS) | Sentinel readable (`22`), cfprefsd bypass (`22`), headless Linux misclassified instead of exit `11` |
+| SEP-054 | `cargo test --test probe_report` | Secret-free `report.json` written on both pass and fail; valid NDJSON `--progress-json` | Canary secret string found in stdout, stderr, or `report.json`, or missing report on non-zero exit |
+| SEP-055 | `e2e.yml` (Windows/Linux/macOS) | Real VS Code probed end-to-end with exit `0`, 0 leaks, `probe-vscode.json` artifact uploaded | Exit `22`/`23`/`24` on real VS Code; `docs-gen --check` drift (`12`); binary over 10 MB |

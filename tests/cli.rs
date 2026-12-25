@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -6,6 +8,7 @@ fn bin() -> Command {
 }
 
 fn home(name: &str) -> PathBuf {
+    common::isolated_host_dirs();
     let d = std::env::temp_dir().join(format!("separately-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

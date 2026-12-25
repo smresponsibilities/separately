@@ -1,8 +1,11 @@
+mod common;
+
 use separately::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
+    common::isolated_host_dirs();
     let d = std::env::temp_dir().join(format!("separately-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -326,7 +329,7 @@ fn recipe_env_expands_profile_dir_in_plans() {
     for id in ["vscode", "cursor"] {
         let recipe = find_recipe(id).unwrap();
         let data_dir = base.join("profiles").join(id).join("work").join("data");
-        let cli_dir = format!("{}/cli", data_dir.display());
+        let cli_dir = data_dir.join("cli").to_string_lossy().into_owned();
         let expected_data_arg = format!("--user-data-dir={}", data_dir.display());
         for spec in [
             build_command(&recipe, &base, "work", false, None).unwrap(),
@@ -337,6 +340,15 @@ fn recipe_env_expands_profile_dir_in_plans() {
                 "{id} args: {:?}",
                 spec.args
             );
+            if id == "vscode" {
+                let extensions_dir = data_dir.join("extensions");
+                let expected_ext = format!("--extensions-dir={}", extensions_dir.display());
+                assert!(
+                    spec.args.contains(&expected_ext),
+                    "{id} args: {:?}",
+                    spec.args
+                );
+            }
             let value = spec
                 .env
                 .iter()
@@ -353,6 +365,20 @@ fn recipe_env_expands_profile_dir_in_plans() {
                 assert!(
                     !value.contains("{profile_dir}"),
                     "{id} env {key} was not expanded: {value}"
+                );
+            }
+            #[cfg(windows)]
+            {
+                assert!(!cli_dir.contains('/'), "{id}: {cli_dir}");
+                assert!(
+                    !spec.env.iter().any(|(_, value)| value.contains('/')),
+                    "{id} env has mixed separators: {:?}",
+                    spec.env
+                );
+                assert!(
+                    !spec.args.iter().any(|arg| arg.contains('/')),
+                    "{id} args have mixed separators: {:?}",
+                    spec.args
                 );
             }
         }
@@ -540,6 +566,7 @@ fn launcher_generators() {
 
 #[test]
 fn plan_json_is_a_golden_snapshot() {
+    common::isolated_host_dirs();
     let base = PathBuf::from("golden");
     let mut recipe = fixture("fixture");
     for os in ["linux", "macos", "windows"] {

@@ -1683,7 +1683,12 @@ pub fn build_command(
                 checked: vec![],
             })?,
     };
-    let fill = |s: &str| s.replace("{profile_dir}", &dir.to_string_lossy());
+    let dir_text = dir.to_string_lossy();
+    let sep = std::path::MAIN_SEPARATOR;
+    let fill = |s: &str| {
+        s.replace("{profile_dir}/", &format!("{dir_text}{sep}"))
+            .replace("{profile_dir}", &dir_text)
+    };
     let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         args.push(format!("--class=separately-{}-{}", recipe.id, profile));
