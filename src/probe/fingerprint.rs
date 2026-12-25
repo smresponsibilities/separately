@@ -1256,8 +1256,8 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
                     schemes.insert(scheme);
                 }
             }
-            let is_vscode = text.contains("\"dataFolderName\"")
-                || text.contains("\"product.json\"");
+            let is_vscode =
+                text.contains("\"dataFolderName\"") || text.contains("\"product.json\"");
             framework = Some((
                 if is_vscode {
                     Framework::VscodeFork

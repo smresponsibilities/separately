@@ -408,9 +408,7 @@ fn validate_progress(stderr: &str, exit_code: i32) -> Result<Vec<Json>, String> 
     }
     let expected_status = if exit_code == 0 { "passed" } else { "failed" };
     if json_string(last, "status") != Some(expected_status) {
-        return Err(format!(
-            "probe_complete status is not {expected_status}"
-        ));
+        return Err(format!("probe_complete status is not {expected_status}"));
     }
     Ok(events)
 }
@@ -556,10 +554,7 @@ fn process_list() -> Result<Vec<ProcEntry>, String> {
     for line in text.lines() {
         let trimmed = line.trim_start();
         let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let Some(pid) = parts
-            .next()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+        let Some(pid) = parts.next().and_then(|value| value.parse::<u32>().ok()) else {
             continue;
         };
         let command = parts.next().unwrap_or("").trim().to_string();
@@ -568,32 +563,33 @@ fn process_list() -> Result<Vec<ProcEntry>, String> {
     Ok(entries)
 }
 
-    #[cfg(windows)]
-    fn process_list() -> Result<Vec<ProcEntry>, String> {
-        let script = r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-            .map_err(|err| format!("cannot run powershell: {err}"))?;
-        if !output.status.success() {
-            return Err("powershell failed while listing processes".into());
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut entries = Vec::new();
-        for line in text.lines() {
-            let Some((pid_text, command)) = line.split_once('|') else {
-                continue;
-            };
-            let Ok(pid) = pid_text.trim().parse::<u32>() else {
-                continue;
-            };
-            entries.push(ProcEntry {
-                pid,
-                command: command.trim().to_string(),
-            });
-        }
-        Ok(entries)
+#[cfg(windows)]
+fn process_list() -> Result<Vec<ProcEntry>, String> {
+    let script =
+        r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|err| format!("cannot run powershell: {err}"))?;
+    if !output.status.success() {
+        return Err("powershell failed while listing processes".into());
     }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let Some((pid_text, command)) = line.split_once('|') else {
+            continue;
+        };
+        let Ok(pid) = pid_text.trim().parse::<u32>() else {
+            continue;
+        };
+        entries.push(ProcEntry {
+            pid,
+            command: command.trim().to_string(),
+        });
+    }
+    Ok(entries)
+}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn process_list() -> Result<Vec<ProcEntry>, String> {
@@ -621,10 +617,9 @@ fn find_orphans(
             continue;
         }
         let normalized = entry.command.replace('\\', "/");
-        let app_process =
-            normalized.contains("sv-probe-") || normalized.contains(&binary_text);
-        let proxy_process = normalized.contains("xdg-dbus-proxy")
-            && !baseline_proxy.contains(&entry.pid);
+        let app_process = normalized.contains("sv-probe-") || normalized.contains(&binary_text);
+        let proxy_process =
+            normalized.contains("xdg-dbus-proxy") && !baseline_proxy.contains(&entry.pid);
         if app_process || proxy_process {
             found.push((entry.pid, entry.command.clone()));
         }
@@ -652,9 +647,7 @@ fn wait_for_orphans(
 fn kill_orphan(pid: u32) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status();
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
     }
     #[cfg(windows)]
     {
@@ -678,9 +671,7 @@ fn report_secret_free(text: &str, host_values: &[String], secret: &str) -> Vec<S
         if trimmed.len() < 2 {
             continue;
         }
-        let escaped = trimmed
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
         if text.contains(trimmed) || text.contains(&escaped) {
             issues.push(format!("report contains unredacted host path {trimmed}"));
         }
@@ -769,10 +760,7 @@ fn parses_report_json_and_extracts_progress_pids() {
         json_string(&value, "message"),
         Some("probe-a pid=12, probe-b pid=34")
     );
-    assert_eq!(
-        progress_phase2_pids(&[value]),
-        Some((12, 34))
-    );
+    assert_eq!(progress_phase2_pids(&[value]), Some((12, 34)));
     assert!(parse_json("{not json").is_err());
 }
 
@@ -829,10 +817,16 @@ fn adversarial_probe_gauntlet() {
     for spec in APPS {
         let os = os.to_string();
         let version = env::var(spec.env_version).unwrap_or_else(|_| "unknown".into());
-        let binary = match env::var(spec.env_bin).ok().filter(|value| !value.is_empty()) {
+        let binary = match env::var(spec.env_bin)
+            .ok()
+            .filter(|value| !value.is_empty())
+        {
             Some(value) => PathBuf::from(value),
             None => {
-                failures.push(format!("{} on {os}: {} is not set", spec.name, spec.env_bin));
+                failures.push(format!(
+                    "{} on {os}: {} is not set",
+                    spec.name, spec.env_bin
+                ));
                 rows.push(SummaryRow {
                     app: spec.name.into(),
                     os,
@@ -1030,8 +1024,7 @@ fn adversarial_probe_gauntlet() {
                 if !leaks.is_empty() {
                     app_failures.push(format!("passing report has leaked_paths: {leaks:?}"));
                 }
-                if let Some(attempts) = report.get("candidate_attempts").and_then(Json::as_array)
-                {
+                if let Some(attempts) = report.get("candidate_attempts").and_then(Json::as_array) {
                     if let Some(last) = attempts.last() {
                         if json_string(last, "dual_instance") != Some("passed") {
                             app_failures
@@ -1068,11 +1061,13 @@ fn adversarial_probe_gauntlet() {
                                 ));
                             }
                             if !recipe.shareable_paths.is_empty() {
-                                app_failures.push("emitted recipe has non-empty shareable_paths".into());
+                                app_failures
+                                    .push("emitted recipe has non-empty shareable_paths".into());
                             }
                         }
                         Err(error) => {
-                            app_failures.push(format!("emitted YAML failed recipe-v1 validation: {error}"));
+                            app_failures
+                                .push(format!("emitted YAML failed recipe-v1 validation: {error}"));
                         }
                     },
                     None => app_failures.push("passing report has no emitted_yaml".into()),

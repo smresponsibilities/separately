@@ -98,7 +98,10 @@ fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
         report_text.contains("\"leaked_paths\":[]"),
         "passing ladder report must not aggregate failed-attempt leaks: {report_text}"
     );
-    assert!(report_text.contains("\"status\":\"passed\""), "{report_text}");
+    assert!(
+        report_text.contains("\"status\":\"passed\""),
+        "{report_text}"
+    );
 
     let path = ws.recipe_path("canary-app");
     assert!(path.is_file(), "missing {}", path.display());

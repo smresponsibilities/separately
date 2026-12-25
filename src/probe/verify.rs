@@ -296,7 +296,10 @@ impl Session {
     fn terminate_all(&mut self) -> usize {
         let mut orphans = 0;
         let Session {
-            children, jobs, job_ok, ..
+            children,
+            jobs,
+            job_ok,
+            ..
         } = self;
         for (index, child) in children.iter_mut().enumerate() {
             let pid = child.id();
@@ -415,16 +418,10 @@ fn collect_descendants(root: u32) -> Vec<u32> {
     {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let mut fields = line.split_whitespace();
-            let Some(pid) = fields
-                .next()
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
+            let Some(pid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
                 continue;
             };
-            let Some(ppid) = fields
-                .next()
-                .and_then(|value| value.parse::<u32>().ok())
-            else {
+            let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
                 continue;
             };
             children.entry(ppid).or_default().push(pid);
@@ -460,7 +457,10 @@ fn pid_alive(pid: u32) -> bool {
     let Some((_, rest)) = stat.rsplit_once(") ") else {
         return false;
     };
-    let state = rest.split_whitespace().next().and_then(|s| s.chars().next());
+    let state = rest
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.chars().next());
     !matches!(state, Some('Z' | 'X' | 'x'))
 }
 
@@ -507,11 +507,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn effective_home(
-    strategy: &CandidateStrategy,
-    profile_dir: &Path,
-    decoy_home: &Path,
-) -> PathBuf {
+fn effective_home(strategy: &CandidateStrategy, profile_dir: &Path, decoy_home: &Path) -> PathBuf {
     match strategy.env.get("HOME") {
         Some(value) => PathBuf::from(fill_profile(value, profile_dir)),
         None => decoy_home.to_path_buf(),
