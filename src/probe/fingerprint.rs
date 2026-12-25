@@ -413,7 +413,10 @@ fn normalize_target(input: &Path) -> Result<Target, Failure> {
             return Err(Failure::InvalidInput {
                 field: "path".into(),
                 line: 0,
-                message: format!("could not resolve Windows shortcut: {}", canonical.display()),
+                message: format!(
+                    "could not resolve Windows shortcut: {}",
+                    canonical.display()
+                ),
             });
         };
         if !resolved.exists() {
@@ -437,7 +440,10 @@ fn normalize_target(input: &Path) -> Result<Target, Failure> {
         }
     }
 
-    let normalized = canonical.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let normalized = canonical
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     if normalized.contains("/var/lib/flatpak/")
         || normalized.contains("/.local/share/flatpak/")
         || normalized.contains("/snap/")
@@ -466,7 +472,7 @@ fn normalize_target(input: &Path) -> Result<Target, Failure> {
     let mut squirrel_marker = None;
     let mut resolved_binary = canonical.clone();
     let mut info_plist = None;
-    let exe_dir;
+    let mut exe_dir;
 
     if is_directory {
         if let Some(bundle) = &bundle_root {
@@ -552,10 +558,7 @@ fn normalize_target(input: &Path) -> Result<Target, Failure> {
                 if let Some(app_exe) = find_squirrel_app_exe(parent) {
                     squirrel_marker = Some(canonical.clone());
                     resolved_binary = app_exe.clone();
-                    exe_dir = app_exe
-                        .parent()
-                        .unwrap_or(parent)
-                        .to_path_buf();
+                    exe_dir = app_exe.parent().unwrap_or(parent).to_path_buf();
                 }
             }
         }
@@ -863,7 +866,8 @@ fn apply_flags(strategies: &mut [CandidateStrategy], flags: &BTreeSet<String>) {
         }
         if flags.contains("appimage_fuse") {
             strategy.caveats.push(
-                "appimage_fuse: FUSE mount may fail inside bwrap; run --appimage-extract first".into(),
+                "appimage_fuse: FUSE mount may fail inside bwrap; run --appimage-extract first"
+                    .into(),
             );
         }
         if flags.contains("app_sandbox") {
@@ -1085,7 +1089,9 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                     args: vec![],
                     env,
                     window_stamp: false,
-                    caveats: vec!["macOS cfprefsd may bypass HOME; fail closed unless --verify passes".into()],
+                    caveats: vec![
+                        "macOS cfprefsd may bypass HOME; fail closed unless --verify passes".into(),
+                    ],
                 });
             }
         }
@@ -1212,9 +1218,10 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
     }
 
     if framework.is_none() {
-        if let Some(hit) =
-            file_contains_any(&target.resolved_binary, &[b"WebView2Loader.dll", b"WebView2"])
-        {
+        if let Some(hit) = file_contains_any(
+            &target.resolved_binary,
+            &[b"WebView2Loader.dll", b"WebView2"],
+        ) {
             matched.insert(target.resolved_binary.clone());
             let confidence = if hit.as_slice() == &b"WebView2Loader.dll"[..] {
                 Confidence::High

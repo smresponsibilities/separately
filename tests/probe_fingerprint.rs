@@ -63,10 +63,7 @@ fn fingerprints_a_vscode_fork_from_product_json() {
     let root = tmp("vscode");
     let exe = exe_path(&root, "code");
     write_executable(&exe, b"MZ\x90\x00");
-    let product = root
-        .join("resources")
-        .join("app")
-        .join("product.json");
+    let product = root.join("resources").join("app").join("product.json");
     write_file(
         &product,
         br#"{"nameShort":"Code","urlProtocol":"vscode","dataFolderName":".vscode"}"#,
@@ -116,10 +113,7 @@ fn fingerprints_a_vscode_fork_from_product_json() {
 fn macos_receipt_bundle_is_blocked_before_any_executable_check() {
     let root = tmp("receipt");
     let bundle = root.join("Code.app");
-    let receipt = bundle
-        .join("Contents")
-        .join("_MASReceipt")
-        .join("receipt");
+    let receipt = bundle.join("Contents").join("_MASReceipt").join("receipt");
     write_file(&receipt, b"b3-0");
     let nested_exe = bundle.join("Contents").join("MacOS").join("Code");
     write_executable(&nested_exe, b"MZ\x90\x00");
@@ -139,7 +133,10 @@ fn macos_receipt_bundle_is_blocked_before_any_executable_check() {
 fn flatpak_and_snap_wrappers_are_blocked() {
     let root = tmp("wrappers");
     let flatpak = root.join("flatpak-app");
-    write_executable(&flatpak, b"#!/bin/sh\nexec flatpak run org.example.App \"$@\"\n");
+    write_executable(
+        &flatpak,
+        b"#!/bin/sh\nexec flatpak run org.example.App \"$@\"\n",
+    );
     let error = probe_path(&flatpak).unwrap_err();
     assert_eq!(error.code(), 20);
     assert_eq!(error.class(), "APP_UNSUPPORTED");
@@ -208,9 +205,7 @@ fn webview2_is_detected_from_sibling_loader() {
             .map(String::as_str),
         Some("{profile_dir}")
     );
-    assert!(fingerprint
-        .to_json()
-        .contains("WEBVIEW2_USER_DATA_FOLDER"));
+    assert!(fingerprint.to_json().contains("WEBVIEW2_USER_DATA_FOLDER"));
 }
 
 #[test]
@@ -251,10 +246,7 @@ fn unknown_binary_reports_low_confidence_and_requires_verify() {
 fn app_bundle_unwraps_info_plist_schemes_and_executable() {
     let root = tmp("app-bundle");
     let bundle = root.join("MyApp.app");
-    let exe = bundle
-        .join("Contents")
-        .join("MacOS")
-        .join("MyApp");
+    let exe = bundle.join("Contents").join("MacOS").join("MyApp");
     write_executable(&exe, b"\x7fELF\x02\x01\x01\x00");
     let plist = bundle.join("Contents").join("Info.plist");
     write_file(
@@ -329,10 +321,7 @@ fn cli_probe_emits_json_and_reports_errors() {
     let exe = exe_path(&root, "code");
     write_executable(&exe, b"MZ\x90\x00");
     write_file(
-        &root
-            .join("resources")
-            .join("app")
-            .join("product.json"),
+        &root.join("resources").join("app").join("product.json"),
         br#"{"urlProtocol":"vscode"}"#,
     );
     let output = Command::new(env!("CARGO_BIN_EXE_separately"))
