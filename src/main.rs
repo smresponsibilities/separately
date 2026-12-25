@@ -252,9 +252,14 @@ fn main() {
                         &mut progress,
                     );
                     if !result.passed() {
-                        fail(result.failure.clone().unwrap_or(Failure::ProbeInconclusive {
-                            reason: "all candidate strategies failed".into(),
-                        }));
+                        fail(
+                            result
+                                .failure
+                                .clone()
+                                .unwrap_or(Failure::ProbeInconclusive {
+                                    reason: "all candidate strategies failed".into(),
+                                }),
+                        );
                     }
                     winning = match result.winning_strategy {
                         Some(strategy) => strategy,
@@ -277,9 +282,14 @@ fn main() {
                         &mut progress,
                     );
                     if !attempt.passed {
-                        fail(attempt.failure.clone().unwrap_or(Failure::ProbeInconclusive {
-                            reason: "probe verification failed".into(),
-                        }));
+                        fail(
+                            attempt
+                                .failure
+                                .clone()
+                                .unwrap_or(Failure::ProbeInconclusive {
+                                    reason: "probe verification failed".into(),
+                                }),
+                        );
                     }
                     progress(&format!(
                         "[probe] verified candidate 1/1 ({}): PASS (0 leaks, dual PIDs verified, {:.1}s)",

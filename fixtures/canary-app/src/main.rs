@@ -61,7 +61,11 @@ fn write_leak(rel: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let ignore_user_data_dir = flag(&args, "--ignore-user-data-dir", "CANARY_IGNORE_USER_DATA_DIR");
+    let ignore_user_data_dir = flag(
+        &args,
+        "--ignore-user-data-dir",
+        "CANARY_IGNORE_USER_DATA_DIR",
+    );
     let no_write = flag(&args, "--no-write", "CANARY_NO_WRITE");
     let collapse_second = flag(&args, "--collapse-second", "CANARY_COLLAPSE_SECOND");
     let leak_home = arg(&args, "--leak-home").or_else(|| env_nonempty("CANARY_LEAK_HOME"));
@@ -172,7 +176,13 @@ fn main() {
     let hold: u64 = arg(&args, "--hold-ms")
         .or_else(|| std::env::var("CANARY_HOLD_MS").ok())
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or_else(|| if env_flag("SEPARATELY_PROBE") { 60_000 } else { 0 });
+        .unwrap_or_else(|| {
+            if env_flag("SEPARATELY_PROBE") {
+                60_000
+            } else {
+                0
+            }
+        });
     if hold > 0 {
         std::thread::sleep(Duration::from_millis(hold));
     }

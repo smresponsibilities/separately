@@ -274,7 +274,10 @@ fn prepare_workspace(
     fs::create_dir_all(profile_a)?;
     fs::create_dir_all(profile_b)?;
     fs::create_dir_all(decoy.join(".ssh"))?;
-    fs::write(decoy.join(".ssh").join("probe_sentinel"), b"probe-sentinel\n")?;
+    fs::write(
+        decoy.join(".ssh").join("probe_sentinel"),
+        b"probe-sentinel\n",
+    )?;
     fs::write(decoy.join(".probe_canary"), b"probe-canary\n")?;
     Ok(snapshot_tree(decoy))
 }

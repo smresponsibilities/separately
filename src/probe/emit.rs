@@ -105,11 +105,7 @@ pub fn render_recipe(
         out.push_str("window_stamp: true\n");
     }
     let mut caveats: Vec<String> = vec![];
-    for source in fingerprint
-        .warnings
-        .iter()
-        .chain(strategy.caveats.iter())
-    {
+    for source in fingerprint.warnings.iter().chain(strategy.caveats.iter()) {
         let cleaned = sanitize_caveat(source);
         if !cleaned.is_empty() && !caveats.iter().any(|c| c == &cleaned) {
             caveats.push(cleaned);

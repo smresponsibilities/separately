@@ -148,4 +148,3 @@ fn corrupt_local_recipe_fails_closed_with_exit_12() {
     let doctor = ws.run(&["doctor"]);
     assert_eq!(doctor.status.code(), Some(12));
 }
-

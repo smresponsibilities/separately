@@ -2,7 +2,7 @@ use crate::{builtin_recipes, invalid, parse_recipe, validate_set, Failure, Recip
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct RecipeListing {
     pub recipe: Recipe,
     pub source: &'static str,
@@ -77,13 +77,8 @@ pub fn load_local_recipes() -> Result<Vec<Recipe>, Failure> {
     paths.sort();
     let mut recipes = vec![];
     for path in paths {
-        let text = fs::read_to_string(&path).map_err(|e| {
-            invalid(
-                "recipes",
-                0,
-                format!("cannot read {}: {e}", path.display()),
-            )
-        })?;
+        let text = fs::read_to_string(&path)
+            .map_err(|e| invalid("recipes", 0, format!("cannot read {}: {e}", path.display())))?;
         let recipe = parse_recipe(&text).map_err(|f| match f {
             Failure::InvalidInput {
                 field,
