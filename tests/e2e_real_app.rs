@@ -9,6 +9,7 @@ const ALPHA: &str = "alpha";
 const BETA: &str = "beta";
 const SHAREABLE_SETTINGS: &str = "User/settings.json";
 const SESSION_MARKER: &str = "User/globalStorage/separately-e2e-state.txt";
+static E2E_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write after each completed stage so a hosted failure leaves exact partial proof.
 #[derive(Default)]
@@ -1354,6 +1355,7 @@ fn wait_for_distinct_aumid_windows() {
 #[test]
 #[ignore = "probes the official VS Code desktop app; run only in real-app CI"]
 fn official_vscode_probe_verify_passes_without_leaks() {
+    let _serial = E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let installed_binary = std::env::var_os("SEPARATELY_E2E_VSCODE_BIN")
         .map(PathBuf::from)
         .expect("CI must set SEPARATELY_E2E_VSCODE_BIN to the official portable build");
@@ -1418,6 +1420,7 @@ fn official_vscode_probe_verify_passes_without_leaks() {
 #[test]
 #[ignore = "downloads and launches the official VS Code desktop app; run only in real-app CI"]
 fn official_vscode_launches_two_isolated_persistent_profiles() {
+    let _serial = E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut receipt = DesktopReceipt::default();
     receipt.record("started");
     let base = TempTree::new();
