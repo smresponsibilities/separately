@@ -11,12 +11,13 @@ pub fn isolated_host_dirs() -> &'static PathBuf {
     ISOLATED_HOST_DIRS.get_or_init(|| {
         let root = std::env::temp_dir().join(format!("separately-host-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for sub in ["apps", "xdg-data", "appdata"] {
+        for sub in ["apps", "xdg-data", "appdata", "recipes"] {
             std::fs::create_dir_all(root.join(sub)).expect("create isolated host dir");
         }
         std::env::set_var("SEPARATELY_APPS_DIR", root.join("apps"));
         std::env::set_var("XDG_DATA_HOME", root.join("xdg-data"));
         std::env::set_var("APPDATA", root.join("appdata"));
+        std::env::set_var("SEPARATELY_RECIPES_DIR", root.join("recipes"));
         root
     })
 }

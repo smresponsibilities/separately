@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately list-recipes\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately probe <path> --verify [--timeout <secs>] [--keep-workdir] [--try-strategies] [--write [path]] [--id <slug>]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version");
     exit(2)
 }
 
@@ -13,6 +13,25 @@ fn flag(args: &[String], name: &str) -> bool {
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+}
+
+fn write_target(args: &[String]) -> Option<Option<String>> {
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--write" {
+            return match args.get(i + 1) {
+                Some(next) if !next.starts_with("--") => Some(Some(next.clone())),
+                _ => Some(None),
+            };
+        }
+        if let Some(rest) = arg.strip_prefix("--write=") {
+            return Some(if rest.is_empty() {
+                None
+            } else {
+                Some(rest.to_string())
+            });
+        }
+    }
+    None
 }
 
 fn fail(f: Failure) -> ! {
@@ -77,11 +96,46 @@ fn main() {
         Some("--version") | Some("-V") => {
             println!("separately {}", env!("CARGO_PKG_VERSION"));
         }
-        Some("list") => {
-            for r in builtin_recipes() {
-                println!("{:<16} {:<18} {:?}", r.id, r.name, r.status);
+        Some("list") => match recipe_listings() {
+            Ok(listings) => {
+                for listing in listings {
+                    println!(
+                        "{:<16} {:<18} {:?} source: {}",
+                        listing.recipe.id,
+                        listing.recipe.name,
+                        listing.recipe.status,
+                        listing.source
+                    );
+                    if listing.overrides_bundled {
+                        println!(
+                            "  note: source: {} overrides bundled recipe '{}'",
+                            listing.source, listing.recipe.id
+                        );
+                    }
+                }
             }
-        }
+            Err(f) => fail(f),
+        },
+        Some("list-recipes") => match recipe_listings() {
+            Ok(listings) => {
+                for listing in listings {
+                    println!(
+                        "{:<16} source: {} status: {:?} oauth_mode: {:?} name: {}{}",
+                        listing.recipe.id,
+                        listing.source,
+                        listing.recipe.status,
+                        listing.recipe.oauth_mode,
+                        listing.recipe.name,
+                        if listing.overrides_bundled {
+                            " (overrides bundled)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+            Err(f) => fail(f),
+        },
         Some("doctor") => {
             let report = doctor(&base);
             for line in &report.lines {
@@ -151,16 +205,124 @@ fn main() {
                 flag(&args, "--json"),
             ));
         }
-        Some("probe") if args.len() >= 2 => match probe_path(Path::new(&args[1])) {
-            Ok(fingerprint) => {
-                if flag(&args, "--json") {
-                    print!("{}", fingerprint.to_json());
+        Some("probe") if args.len() >= 2 => {
+            let target = Path::new(&args[1]);
+            let verify = flag(&args, "--verify");
+            let try_strategies = flag(&args, "--try-strategies");
+            let write = write_target(&args);
+            let verify_mode = verify || try_strategies || write.is_some();
+            if !verify_mode {
+                match probe_path(target) {
+                    Ok(fingerprint) => {
+                        if flag(&args, "--json") {
+                            print!("{}", fingerprint.to_json());
+                        } else {
+                            print!("{}", fingerprint.to_text());
+                        }
+                    }
+                    Err(f) => fail(f),
+                }
+            } else {
+                let timeout_secs = match value(&args, "--timeout") {
+                    Some(v) => match v.parse::<u64>() {
+                        Ok(n) if n > 0 => n,
+                        _ => fail(Failure::InvalidInput {
+                            field: "timeout".into(),
+                            line: 0,
+                            message: format!(
+                                "--timeout must be a positive whole number of seconds, got '{v}'"
+                            ),
+                        }),
+                    },
+                    None => DEFAULT_PROBE_TIMEOUT_SECS,
+                };
+                let keep_workdir = flag(&args, "--keep-workdir");
+                let fingerprint = match probe_path(target) {
+                    Ok(f) => f,
+                    Err(f) => fail(f),
+                };
+                let mut progress = |line: &str| eprintln!("{line}");
+                let winning: CandidateStrategy = if try_strategies {
+                    let result = run_ladder(
+                        &fingerprint.resolved_binary,
+                        &fingerprint.candidate_strategies,
+                        timeout_secs,
+                        keep_workdir,
+                        &mut progress,
+                    );
+                    if !result.passed() {
+                        fail(
+                            result
+                                .failure
+                                .clone()
+                                .unwrap_or(Failure::ProbeInconclusive {
+                                    reason: "all candidate strategies failed".into(),
+                                }),
+                        );
+                    }
+                    match result.winning_strategy {
+                        Some(strategy) => strategy,
+                        None => fail(Failure::ProbeInconclusive {
+                            reason: "all candidate strategies failed".into(),
+                        }),
+                    }
                 } else {
-                    print!("{}", fingerprint.to_text());
+                    let strategy = match fingerprint.candidate_strategies.first().cloned() {
+                        Some(strategy) => strategy,
+                        None => fail(Failure::ProbeInconclusive {
+                            reason: "fingerprint produced no candidate strategies".into(),
+                        }),
+                    };
+                    let attempt = verify_candidate(
+                        &fingerprint.resolved_binary,
+                        &strategy,
+                        timeout_secs,
+                        keep_workdir,
+                        &mut progress,
+                    );
+                    if !attempt.passed {
+                        fail(
+                            attempt
+                                .failure
+                                .clone()
+                                .unwrap_or(Failure::ProbeInconclusive {
+                                    reason: "probe verification failed".into(),
+                                }),
+                        );
+                    }
+                    progress(&format!(
+                        "[probe] verified candidate 1/1 ({}): PASS (0 leaks, dual PIDs verified, {:.1}s)",
+                        strategy.name,
+                        attempt.duration_ms as f64 / 1000.0
+                    ));
+                    strategy
+                };
+                let id = match value(&args, "--id") {
+                    Some(id) => id,
+                    None => derive_recipe_id(&fingerprint.resolved_binary),
+                };
+                let yaml = match render_recipe(&fingerprint, &winning, &id) {
+                    Ok(yaml) => yaml,
+                    Err(f) => fail(f),
+                };
+                match write {
+                    Some(path_arg) => {
+                        let path = match path_arg {
+                            Some(p) => PathBuf::from(p),
+                            None => local_recipes_dir().join(format!("{id}.yaml")),
+                        };
+                        if let Err(f) = write_recipe_atomic(&path, &yaml) {
+                            fail(f);
+                        }
+                        println!(
+                            "wrote draft recipe -> {} (schema v1 valid, tier: untested)",
+                            path.display()
+                        );
+                    }
+                    None => print!("{yaml}"),
                 }
             }
-            Err(f) => fail(f),
-        },
+        }
         Some("ack-oauth") if args.len() >= 3 => {
             run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
         }

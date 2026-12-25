@@ -9,13 +9,19 @@ mod badge;
 mod docs;
 mod platform;
 mod probe;
+mod recipes;
 mod tray;
 mod vscode;
 
 pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
-pub use probe::{probe_path, CandidateStrategy, Confidence, Framework, ProbeFingerprint};
+pub use probe::{
+    derive_recipe_id, probe_path, render_recipe, run_ladder, verify_candidate, write_recipe_atomic,
+    CandidateStrategy, Confidence, Framework, LadderResult, LeakEntry, ProbeFingerprint,
+    VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS, STABILIZATION_MILLIS,
+};
+pub use recipes::{local_recipes_dir, recipe_listings, RecipeListing};
 pub use tray::{
     disk_usage, execute_tray_action, execute_tray_action_with, format_bytes, run_tray, tray_menu,
     TrayAction, TrayMenu, TrayMenuItem,
@@ -53,6 +59,15 @@ pub enum Failure {
         path: PathBuf,
         why: String,
     },
+    ProbeLeakDetected {
+        leaked_paths: Vec<String>,
+    },
+    ProbeSingleInstanceCollapse {
+        detail: String,
+    },
+    ProbeInconclusive {
+        reason: String,
+    },
     ProfileLocked {
         profile: PathBuf,
         pids: Vec<u32>,
@@ -72,6 +87,9 @@ impl Failure {
             Failure::StoreCorrupt { .. } => 13,
             Failure::AppUnsupported { .. } => 20,
             Failure::IsolationBreachRisk { .. } => 21,
+            Failure::ProbeLeakDetected { .. } => 22,
+            Failure::ProbeSingleInstanceCollapse { .. } => 23,
+            Failure::ProbeInconclusive { .. } => 24,
             Failure::ProfileLocked { .. } => 30,
             Failure::PartialSetupRolledBack { .. } => 31,
         }
@@ -85,6 +103,9 @@ impl Failure {
             Failure::StoreCorrupt { .. } => "STORE_CORRUPT",
             Failure::AppUnsupported { .. } => "APP_UNSUPPORTED",
             Failure::IsolationBreachRisk { .. } => "ISOLATION_BREACH_RISK",
+            Failure::ProbeLeakDetected { .. } => "PROBE_LEAK_DETECTED",
+            Failure::ProbeSingleInstanceCollapse { .. } => "PROBE_SINGLE_INSTANCE_COLLAPSE",
+            Failure::ProbeInconclusive { .. } => "PROBE_INCONCLUSIVE",
             Failure::ProfileLocked { .. } => "PROFILE_LOCKED",
             Failure::PartialSetupRolledBack { .. } => "PARTIAL_SETUP_ROLLED_BACK",
         }
@@ -112,6 +133,15 @@ impl Failure {
             }
             Failure::IsolationBreachRisk { .. } => {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
+            }
+            Failure::ProbeLeakDetected { .. } => {
+                "add a flag or env override that moves the leaked paths inside {profile_dir}, then probe --verify again".into()
+            }
+            Failure::ProbeSingleInstanceCollapse { .. } => {
+                "the app keeps a global single-instance lock; try the next candidate strategy with --try-strategies".into()
+            }
+            Failure::ProbeInconclusive { .. } => {
+                "check that the app starts in a display session and writes to the supplied profile directory".into()
             }
             Failure::ProfileLocked { .. } => {
                 "close the running profile and re-run; do not delete lifecycle lock files".into()
@@ -161,6 +191,15 @@ impl fmt::Display for Failure {
             }
             Failure::AppUnsupported { app, reason } => write!(f, "{app} is unsupported: {reason}"),
             Failure::IsolationBreachRisk { path, why } => write!(f, "{}: {why}", path.display()),
+            Failure::ProbeLeakDetected { leaked_paths } => {
+                write!(
+                    f,
+                    "LEAKED PATHS (outside profile_dir): {}",
+                    leaked_paths.join(", ")
+                )
+            }
+            Failure::ProbeSingleInstanceCollapse { detail } => write!(f, "{detail}"),
+            Failure::ProbeInconclusive { reason } => write!(f, "{reason}"),
             Failure::ProfileLocked { profile, pids } => write!(
                 f,
                 "{} is running (pids: {})",
@@ -698,11 +737,11 @@ pub fn check_recipes() -> Result<usize, Failure> {
         .map(|t| parse_recipe(t))
         .collect::<Result<Vec<Recipe>, Failure>>()?;
     validate_set(&recipes)?;
-    Ok(recipes.len())
+    Ok(recipe_listings()?.len())
 }
 
 pub fn find_recipe(id: &str) -> Result<Recipe, Failure> {
-    builtin_recipes()
+    recipes::all_recipes()?
         .into_iter()
         .find(|r| r.id == id)
         .ok_or_else(|| {
@@ -1994,18 +2033,34 @@ pub fn doctor(base: &Path) -> Report {
             lines.push(format!("fail store file: profiles.json is invalid: {why}"));
         }
     }
-    match check_recipes() {
-        Ok(n) => lines.push(format!("ok   recipes: {n} valid")),
+    match recipe_listings() {
+        Ok(listings) => {
+            let n = listings.len();
+            lines.push(format!("ok   recipes: {n} valid"));
+            for listing in &listings {
+                if listing.source != "local" {
+                    continue;
+                }
+                if listing.overrides_bundled {
+                    lines.push(format!(
+                        "warn recipe {}: source: local (overrides bundled recipe)",
+                        listing.recipe.id
+                    ));
+                } else {
+                    lines.push(format!("ok   recipe {}: source: local", listing.recipe.id));
+                }
+            }
+        }
         Err(f) => {
             recipes_broken = true;
             lines.push(format!("fail recipes: {f}"));
         }
     }
     let isolation_missing = platform::doctor_checks(&mut lines);
-    let code = if isolation_missing {
-        11
-    } else if recipes_broken {
+    let code = if recipes_broken {
         12
+    } else if isolation_missing {
+        11
     } else if store_broken {
         13
     } else {

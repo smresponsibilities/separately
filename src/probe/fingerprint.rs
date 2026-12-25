@@ -1101,34 +1101,42 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
             });
         }
         Framework::Qt | Framework::Gtk | Framework::Unknown => {
-            if os_key() == "linux" {
-                let env = os_env_map();
-                out.push(CandidateStrategy {
-                    tier: 2,
-                    name: "bwrap_fake_home".into(),
-                    args: vec![],
-                    env: env.clone(),
-                    window_stamp: false,
-                    caveats: vec!["bwrap fake HOME + XDG_* isolation requires --verify".into()],
-                });
-                out.push(CandidateStrategy {
-                    tier: 3,
-                    name: "os_isolation_only".into(),
-                    args: vec![],
-                    env,
-                    window_stamp: false,
-                    caveats: vec!["pure OS isolation requires --verify".into()],
-                });
-            } else if os_key() == "windows" {
-                let env = os_env_map();
-                out.push(CandidateStrategy {
-                    tier: 2,
-                    name: "windows_appdata_env".into(),
-                    args: vec![],
-                    env: env.clone(),
-                    window_stamp: false,
-                    caveats: vec!["APPDATA/LOCALAPPDATA isolation requires --verify".into()],
-                });
+            let args = vec!["--user-data-dir={profile_dir}".to_string()];
+            let base_env = env_map(&[("SEPARATELY_PROFILE_DIR", "{profile_dir}")]);
+            out.push(CandidateStrategy {
+                tier: 1,
+                name: "app_flags".into(),
+                args: args.clone(),
+                env: base_env.clone(),
+                window_stamp: false,
+                caveats: vec!["Generic isolation strategy; requires --verify".into()],
+            });
+            let env = with_os_env(base_env);
+            let (tier2_name, tier2_caveat) = if os_key() == "windows" {
+                (
+                    "windows_appdata_env",
+                    "APPDATA/LOCALAPPDATA isolation requires --verify",
+                )
+            } else if os_key() == "linux" {
+                (
+                    "bwrap_fake_home",
+                    "HOME + XDG_* isolation requires --verify",
+                )
+            } else {
+                (
+                    "home_override_requires_verify",
+                    "HOME override requires --verify; macOS cfprefsd may bypass HOME",
+                )
+            };
+            out.push(CandidateStrategy {
+                tier: 2,
+                name: tier2_name.into(),
+                args: args.clone(),
+                env: env.clone(),
+                window_stamp: false,
+                caveats: vec![tier2_caveat.into()],
+            });
+            if os_key() == "windows" {
                 out.push(CandidateStrategy {
                     tier: 3,
                     name: "os_isolation_with_stamp".into(),
@@ -1138,16 +1146,13 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                     caveats: vec!["registry state (HKCU) may remain shared".into()],
                 });
             } else {
-                let env = env_map(&[("HOME", "{profile_dir}/home")]);
                 out.push(CandidateStrategy {
-                    tier: 2,
-                    name: "home_override_requires_verify".into(),
+                    tier: 3,
+                    name: "os_isolation_only".into(),
                     args: vec![],
                     env,
                     window_stamp: false,
-                    caveats: vec![
-                        "macOS cfprefsd may bypass HOME; fail closed unless --verify passes".into(),
-                    ],
+                    caveats: vec!["pure OS isolation requires --verify".into()],
                 });
             }
         }
