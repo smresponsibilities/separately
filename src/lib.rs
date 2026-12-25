@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 mod badge;
 mod docs;
 mod platform;
+mod probe;
 mod tray;
 mod vscode;
 
 pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, DEFAULT_BADGE};
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
+pub use probe::{probe_path, CandidateStrategy, Confidence, Framework, ProbeFingerprint};
 pub use tray::{
     disk_usage, execute_tray_action, execute_tray_action_with, format_bytes, run_tray, tray_menu,
     TrayAction, TrayMenu, TrayMenuItem,
