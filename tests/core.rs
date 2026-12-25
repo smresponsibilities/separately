@@ -59,7 +59,8 @@ fn valid_text() -> String {
 fn recipes_parse_and_statuses() {
     let rs = builtin_recipes();
     assert_eq!(rs.len(), 7);
-    assert!(rs.iter().filter(|r| r.status == Status::Untested).count() == 6);
+    assert_eq!(rs.iter().filter(|r| r.status == Status::Untested).count(), 5);
+    assert_eq!(find_recipe("vscode").unwrap().status, Status::Tested);
     assert_eq!(check_recipes().unwrap(), 7);
     let teams = find_recipe("microsoft-teams").unwrap();
     assert_eq!(teams.status, Status::Unsupported);
@@ -314,6 +315,59 @@ fn dry_run_and_bwrap_construction() {
     assert_eq!(refused.code(), 20);
     let no_candidate = build_command(&fixture("fixture"), &base, "work", false, None).unwrap_err();
     assert_eq!(no_candidate.code(), 10);
+}
+
+#[test]
+fn recipe_env_expands_profile_dir_in_plans() {
+    let base = tmp("env-expand");
+    for id in ["vscode", "cursor"] {
+        let recipe = find_recipe(id).unwrap();
+        let data_dir = base.join("profiles").join(id).join("work").join("data");
+        let cli_dir = data_dir.join("cli").to_string_lossy().into_owned();
+        let expected_data_arg = format!("--user-data-dir={}", data_dir.display());
+        for spec in [
+            build_command(&recipe, &base, "work", false, None).unwrap(),
+            plan_spec(&recipe, &base, "work", false, None).unwrap(),
+        ] {
+            assert!(
+                spec.args.contains(&expected_data_arg),
+                "{id} args: {:?}",
+                spec.args
+            );
+            let value = spec
+                .env
+                .iter()
+                .find(|(key, _)| key == "VSCODE_CLI_DATA_DIR")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(value, Some(cli_dir.as_str()), "{id}");
+            for arg in &spec.args {
+                assert!(
+                    !arg.contains("{profile_dir}"),
+                    "{id} arg was not expanded: {arg}"
+                );
+            }
+            for (key, value) in &spec.env {
+                assert!(
+                    !value.contains("{profile_dir}"),
+                    "{id} env {key} was not expanded: {value}"
+                );
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if preflight_sandbox().is_ok() {
+            let spec = build_command(&recipe, &base, "work", true, None).unwrap();
+            assert_eq!(spec.program, "bwrap");
+            assert!(
+                spec.args.windows(3).any(|w| {
+                    w[0] == "--setenv"
+                        && w[1] == "VSCODE_CLI_DATA_DIR"
+                        && w[2].as_str() == cli_dir.as_str()
+                }),
+                "{id} bwrap args did not forward VSCODE_CLI_DATA_DIR: {:?}",
+                spec.args
+            );
+        }
+    }
 }
 
 #[test]

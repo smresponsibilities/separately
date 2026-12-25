@@ -16,7 +16,7 @@ fn main() {
     let archive = out.join("libseparately_tray.a");
 
     let status = Command::new("cc")
-        .args(["-fobjc-arc", "-arch", arch, "-c", source, "-o"])
+        .args(["-fobjc-arc", "-arch", arch, "-mmacosx-version-min=11.0", "-c", source, "-o"])
         .arg(&object)
         .status()
         .expect("run cc for the macOS tray helper");

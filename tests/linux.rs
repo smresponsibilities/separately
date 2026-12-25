@@ -101,6 +101,7 @@ fn sandbox_args_are_a_golden_snapshot() {
         exe_ro_bind: None,
         extra_binds: vec![],
         lang: "C.UTF-8".into(),
+        env: vec![],
     };
     let plan = sandbox_args(&i);
     let expected = vec![
@@ -184,6 +185,39 @@ fn sandbox_args_are_a_golden_snapshot() {
     );
     assert_eq!(linked[bind_at + 2], "/home/runner/.config/settings.json");
     with_link.extra_binds.clear();
+}
+
+#[test]
+fn sandbox_args_forward_recipe_env_via_setenv() {
+    let i = SandboxInputs {
+        home: PathBuf::from("/s/home"),
+        data_dir: PathBuf::from("/s/data"),
+        exe: "code".into(),
+        args: vec![],
+        wayland: None,
+        x11: false,
+        dri: false,
+        dbus_host: None,
+        dbus_sandbox: None,
+        exe_ro_bind: None,
+        extra_binds: vec![],
+        lang: "C.UTF-8".into(),
+        env: vec![("VSCODE_CLI_DATA_DIR".into(), "/s/data/cli".into())],
+    };
+    let plan = sandbox_args(&i);
+    let at = plan
+        .windows(3)
+        .position(|w| {
+            w[0] == "--setenv"
+                && w[1] == "VSCODE_CLI_DATA_DIR"
+                && w[2] == "/s/data/cli"
+        })
+        .expect("recipe env is forwarded via --setenv");
+    let end = plan
+        .iter()
+        .position(|arg| arg == "--")
+        .expect("bwrap argv has a -- separator");
+    assert!(at < end, "env setenv must precede the command");
 }
 
 #[test]

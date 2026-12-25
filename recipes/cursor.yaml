@@ -15,6 +15,7 @@ executables:
 args: [--user-data-dir={profile_dir}]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
+  VSCODE_CLI_DATA_DIR: "{profile_dir}/cli"
 shareable_paths: [extensions, keybindings]
 caveats: [Electron user-data-dir isolation; not yet tested on a real install]
 

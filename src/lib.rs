@@ -1722,7 +1722,7 @@ pub fn build_command(
                 }
             }
         }
-        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args, extra_binds);
+        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args, extra_binds, env.clone());
         return Ok(CommandSpec {
             program: "bwrap".into(),
             args: bargs,

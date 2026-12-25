@@ -1,8 +1,8 @@
 # SEP-043 — Release checklist
 
-This is the release runbook for Separately. It covers the 10-minute physical
-acceptance matrix before tagging, SignPath Foundation OSS code-signing
-onboarding, and the exact tag-and-release sequence.
+This is the release runbook for Separately. It covers the physical
+acceptance matrix before tagging, code-signing policy, and the exact
+tag-and-release sequence.
 
 ## Verification tiers
 
@@ -14,6 +14,19 @@ Every recipe records a `verification` tier and evidence OSes. The tiers are:
 - `physical_verified`: the physical-machine checklist passed and its evidence is recorded in `docs/verification/`.
 
 CI can promote a recipe to `ci_canary` or `ci_real_app`, but CI never promotes a recipe to `physical_verified`. Keep exact third-party app versions in verification evidence logs, never in recipe YAML.
+
+## v0.3.0 release decisions
+
+- **Package formats:** Homebrew **Formula** (not Cask; Separately is a
+  cross-platform CLI), WinGet, Scoop, and AUR, plus Linux `.deb` + `.tar.gz`.
+  AppImage is deferred for `v0.3.0`.
+- **Unsigned disclosure:** `v0.3.0` ships unsigned, backed by `SHA256SUMS.txt`
+  and a CycloneDX 1.6 SBOM. SignPath Foundation requires an already-released
+  public project before enrollment; see
+  [docs/code-signing-policy.md](code-signing-policy.md).
+- **OS-scoped physical verification:** Windows 11 physical evidence unblocks
+  `v0.3.0` (`verified_os: [windows]` for `physical_verified` apps). Linux and
+  macOS remain honestly labeled `ci_real_app` until physical logs exist.
 
 ### Linux x86-64 package acceptance
 
@@ -35,7 +48,9 @@ checks below or prove packaging on Windows/macOS.
 Run this on real machines before creating a `v*.*.*` tag. Promote a recipe to
 `physical_verified` only after its row passes and the evidence template in
 [`docs/verification/README.md`](verification/README.md) is completed. Update
-`verified_os` and `last_verified` from that record.
+`verified_os` and `last_verified` from that record. For `v0.3.0`, the Windows 11
+physical evidence unblocks the tag; Linux and macOS stay `ci_real_app` until
+physical logs exist.
 
 ### Windows 11
 
@@ -119,11 +134,14 @@ pending for SEP-014: keep the observation in `ROADMAP.md`; only extend the
 window stamper with command-line process matching if the MSIX process actually
 escapes the Job Object and drops its taskbar identity.
 
-## 2. SignPath Foundation OSS code-signing onboarding
+## 2. SignPath Foundation OSS code-signing onboarding (post-v0.3.0)
 
-SmartScreen trust for the Windows `.exe`/`.zip` comes from Authenticode
-signing. Separately is set up for the free
-[SignPath Foundation](https://signpath.org/) OSS program.
+SignPath Foundation requires an already-released public project, so Separately
+applies to the free [SignPath Foundation](https://signpath.org/) OSS program
+only after the first public release exists. `v0.3.0` is disclosed as unsigned
+in its release notes and backed by `SHA256SUMS.txt` plus a CycloneDX 1.6 SBOM;
+see [code-signing-policy.md](code-signing-policy.md). The steps below cover the
+release after `v0.3.0`.
 
 1. Apply at <https://signpath.org/apply> with the repository
    `smresponsibilities/separately`, the MIT license, and the GitHub Actions
@@ -146,8 +164,8 @@ signing. Separately is set up for the free
    signed binary has been downloaded and run a few times from a clean Windows
    11 VM. WinGet/Scoop manifests may be submitted before reputation fully
    settles, but keep the signature valid on every published asset.
-6. Never sign locally with a self-signed certificate for releases; unsigned
-   builds stay rehearsal-only.
+6. Never sign locally with a self-signed certificate for releases; once
+   enrolled, unsigned builds stay rehearsal-only.
 
 ## 3. Tag-and-release sequence
 
@@ -211,5 +229,6 @@ signing. Separately is set up for the free
    `separately --version`, `separately doctor`, and
    `separately docs-gen --check --out <checkout>`.
 9. Announce with the release notes, SHA-256 checksums, SBOM link, and the
-   signed Windows binary. Post-release, record any physical-test findings in
+   Windows binary (disclosed unsigned for `v0.3.0`; signed after SignPath
+   enrollment). Post-release, record any physical-test findings in
    `ROADMAP.md` and open follow-up PRs rather than editing a published tag.

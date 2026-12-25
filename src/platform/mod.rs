@@ -82,8 +82,9 @@ pub fn bwrap_plan(
     exe: &str,
     child_args: Vec<String>,
     extra_binds: Vec<PathBuf>,
+    env: Vec<(String, String)>,
 ) -> Vec<String> {
-    host::bwrap_plan(recipe, data_dir, home, exe, child_args, extra_binds)
+    host::bwrap_plan(recipe, data_dir, home, exe, child_args, extra_binds, env)
 }
 
 #[cfg(target_os = "linux")]

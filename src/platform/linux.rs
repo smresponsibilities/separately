@@ -125,6 +125,7 @@ pub struct SandboxInputs {
     pub exe_ro_bind: Option<PathBuf>,
     pub extra_binds: Vec<PathBuf>,
     pub lang: String,
+    pub env: Vec<(String, String)>,
 }
 
 /// The bwrap argument vector. Order is load-bearing: masks follow the
@@ -202,6 +203,9 @@ pub fn sandbox_args(i: &SandboxInputs) -> Vec<String> {
         ]);
     }
     a.extend(["--setenv".into(), "LANG".into(), i.lang.clone()]);
+    for (key, value) in &i.env {
+        a.extend(["--setenv".into(), key.clone(), value.clone()]);
+    }
     a.push("--".into());
     a.push(i.exe.clone());
     a.extend(i.args.clone());
@@ -224,6 +228,7 @@ pub fn bwrap_plan(
     exe: &str,
     args: Vec<String>,
     extra_binds: Vec<PathBuf>,
+    env: Vec<(String, String)>,
 ) -> Vec<String> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok().map(PathBuf::from);
     let wayland = match (&runtime, std::env::var("WAYLAND_DISPLAY").ok()) {
@@ -265,6 +270,7 @@ pub fn bwrap_plan(
         exe_ro_bind,
         extra_binds,
         lang,
+        env,
     };
     sandbox_args(&inputs)
 }
