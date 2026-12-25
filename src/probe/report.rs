@@ -26,11 +26,13 @@ impl Redactor {
     fn new() -> Redactor {
         let mut replacements: Vec<(String, String)> = vec![];
         for name in ["HOME", "USERPROFILE"] {
-            if let Ok(value) = env::var(name) {
-                if !value.is_empty() {
-                    replacements.push((value, "<HOME>".into()));
-                }
+            let Ok(value) = env::var(name) else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
             }
+            replacements.push((value, "<HOME>".into()));
         }
         for (key, value) in env::vars() {
             let upper = key.to_ascii_uppercase();

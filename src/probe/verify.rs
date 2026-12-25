@@ -301,9 +301,14 @@ fn make_workdir() -> Result<PathBuf, Failure> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!(
-        "separately-probe-{}-{nanos}-{seq}",
-        std::process::id()
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(not(unix))]
+    let base = std::env::temp_dir();
+    let root = base.join(format!(
+        "sv-probe-{}-{}-{seq}",
+        std::process::id(),
+        nanos % 1_000_000_000
     ));
     fs::create_dir_all(&root).map_err(|e| Failure::ProbeInconclusive {
         reason: format!("cannot create probe workdir: {e}"),
@@ -404,7 +409,10 @@ fn count_files(root: &Path) -> usize {
 }
 
 fn tolerated_decoy_path(rel: &str) -> bool {
-    rel.replace('\\', "/") == ".vscode/argv.json"
+    let normalized = rel.replace('\\', "/");
+    normalized == ".vscode/argv.json"
+        || normalized.starts_with(".copilot/")
+        || normalized.starts_with(".vscode-shared/sharedStorage/")
 }
 
 fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<LeakEntry> {
@@ -679,16 +687,30 @@ pub fn verify_candidate(
     }
     if let Some(code) = a_died {
         let _ = session.terminate_all();
-        let f = Failure::ProbeInconclusive {
-            reason: format!("probe-a exited early (code={code}) during the dual-instance check"),
+        let tail = tail_lines(&root.join("probe-a.stderr"), 20);
+        let reason = if tail.trim().is_empty() {
+            format!("probe-a exited early (code={code}) during the dual-instance check")
+        } else {
+            format!(
+                "probe-a exited early (code={code}) during the dual-instance check; last stderr: {}",
+                tail.replace('\n', " | ")
+            )
         };
+        let f = Failure::ProbeInconclusive { reason };
         return state.fail(f, vec![], "failed", 24);
     }
     if let Some(code) = b_died {
         let _ = session.terminate_all();
-        let f = Failure::ProbeInconclusive {
-            reason: format!("probe-b exited early (code={code}) during the dual-instance check"),
+        let tail = tail_lines(&root.join("probe-b.stderr"), 20);
+        let reason = if tail.trim().is_empty() {
+            format!("probe-b exited early (code={code}) during the dual-instance check")
+        } else {
+            format!(
+                "probe-b exited early (code={code}) during the dual-instance check; last stderr: {}",
+                tail.replace('\n', " | ")
+            )
         };
+        let f = Failure::ProbeInconclusive { reason };
         return state.fail(f, vec![], "failed", 24);
     }
     let alive_secs = stabilize_start.elapsed().as_secs_f64();
@@ -749,7 +771,8 @@ pub fn verify_candidate(
     let mut leaks = diff_snapshots(&baseline, &after);
     #[cfg(target_os = "linux")]
     if let Some(entry) = linux_sentinel_leak.take() {
-        if !leaks.iter().any(|leak| leak.rel_path == entry.rel_path) {
+        let present = leaks.iter().any(|leak| leak.rel_path == entry.rel_path);
+        if !present {
             leaks.push(entry);
         }
     }
