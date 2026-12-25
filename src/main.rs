@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 fn usage() -> ! {
-    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately list-recipes\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately probe <path> --verify [--timeout <secs>] [--keep-workdir] [--try-strategies] [--write [path]] [--id <slug>]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version");
+    eprintln!("separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately list-recipes\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run] [--json] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately probe <path> --verify [--timeout <secs>] [--keep-workdir] [--try-strategies] [--write [path]] [--id <slug>] [--report <path>] [--progress-json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately doctor [--probe-env]\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version");
     exit(2)
 }
 
@@ -137,7 +137,11 @@ fn main() {
             Err(f) => fail(f),
         },
         Some("doctor") => {
-            let report = doctor(&base);
+            let report = if flag(&args, "--probe-env") {
+                probe_env_doctor()
+            } else {
+                doctor(&base)
+            };
             for line in &report.lines {
                 println!("{line}");
             }
@@ -210,7 +214,9 @@ fn main() {
             let verify = flag(&args, "--verify");
             let try_strategies = flag(&args, "--try-strategies");
             let write = write_target(&args);
-            let verify_mode = verify || try_strategies || write.is_some();
+            let progress_json = flag(&args, "--progress-json");
+            let report_path = value(&args, "--report").map(PathBuf::from);
+            let verify_mode = verify || try_strategies || write.is_some() || report_path.is_some();
             if !verify_mode {
                 match probe_path(target) {
                     Ok(fingerprint) => {
@@ -241,85 +247,186 @@ fn main() {
                     Ok(f) => f,
                     Err(f) => fail(f),
                 };
-                let mut progress = |line: &str| eprintln!("{line}");
-                let winning: CandidateStrategy = if try_strategies {
-                    let result = run_ladder(
-                        &fingerprint.resolved_binary,
-                        &fingerprint.candidate_strategies,
-                        timeout_secs,
-                        keep_workdir,
-                        &mut progress,
-                    );
-                    if !result.passed() {
-                        fail(
-                            result
-                                .failure
-                                .clone()
-                                .unwrap_or(Failure::ProbeInconclusive {
-                                    reason: "all candidate strategies failed".into(),
-                                }),
-                        );
-                    }
-                    match result.winning_strategy {
-                        Some(strategy) => strategy,
-                        None => fail(Failure::ProbeInconclusive {
-                            reason: "all candidate strategies failed".into(),
-                        }),
-                    }
-                } else {
-                    let strategy = match fingerprint.candidate_strategies.first().cloned() {
-                        Some(strategy) => strategy,
-                        None => fail(Failure::ProbeInconclusive {
-                            reason: "fingerprint produced no candidate strategies".into(),
-                        }),
-                    };
-                    let attempt = verify_candidate(
-                        &fingerprint.resolved_binary,
-                        &strategy,
-                        timeout_secs,
-                        keep_workdir,
-                        &mut progress,
-                    );
-                    if !attempt.passed {
-                        fail(
-                            attempt
-                                .failure
-                                .clone()
-                                .unwrap_or(Failure::ProbeInconclusive {
-                                    reason: "probe verification failed".into(),
-                                }),
-                        );
-                    }
-                    progress(&format!(
-                        "[probe] verified candidate 1/1 ({}): PASS (0 leaks, dual PIDs verified, {:.1}s)",
-                        strategy.name,
-                        attempt.duration_ms as f64 / 1000.0
-                    ));
-                    strategy
-                };
-                let id = match value(&args, "--id") {
-                    Some(id) => id,
-                    None => derive_recipe_id(&fingerprint.resolved_binary),
-                };
-                let yaml = match render_recipe(&fingerprint, &winning, &id) {
-                    Ok(yaml) => yaml,
-                    Err(f) => fail(f),
-                };
-                match write {
-                    Some(path_arg) => {
-                        let path = match path_arg {
-                            Some(p) => PathBuf::from(p),
-                            None => local_recipes_dir().join(format!("{id}.yaml")),
-                        };
-                        if let Err(f) = write_recipe_atomic(&path, &yaml) {
-                            fail(f);
+                let mut stream = ProgressStream::new();
+                let mut attempts: Vec<VerifyAttempt> = vec![];
+                let mut winning: Option<CandidateStrategy> = None;
+                let mut failure: Option<Failure> = None;
+                let mut exit_code = 0;
+                {
+                    let mut progress = |line: &str| {
+                        if progress_json {
+                            for event in stream.from_progress_line(line) {
+                                eprintln!("{event}");
+                            }
+                        } else {
+                            eprintln!("{line}");
                         }
-                        println!(
-                            "wrote draft recipe -> {} (schema v1 valid, tier: untested)",
-                            path.display()
+                    };
+                    if try_strategies {
+                        let result = run_ladder(
+                            &fingerprint.resolved_binary,
+                            &fingerprint.candidate_strategies,
+                            timeout_secs,
+                            keep_workdir,
+                            &mut progress,
                         );
+                        if result.passed() {
+                            winning = result.winning_strategy.clone();
+                        } else {
+                            exit_code = result.exit_code;
+                            failure = result.failure.clone().or_else(|| {
+                                Some(Failure::ProbeInconclusive {
+                                    reason: "all candidate strategies failed".into(),
+                                })
+                            });
+                        }
+                        attempts = result.attempts;
+                    } else {
+                        match fingerprint.candidate_strategies.first().cloned() {
+                            Some(strategy) => {
+                                let attempt = verify_candidate(
+                                    &fingerprint.resolved_binary,
+                                    &strategy,
+                                    timeout_secs,
+                                    keep_workdir,
+                                    &mut progress,
+                                );
+                                if attempt.passed {
+                                    progress(&format!(
+                                        "[probe] verified candidate 1/1 ({}): PASS (0 leaks, dual PIDs verified, {:.1}s)",
+                                        strategy.name,
+                                        attempt.duration_ms as f64 / 1000.0
+                                    ));
+                                    winning = Some(strategy);
+                                } else {
+                                    exit_code = attempt.exit_code;
+                                    let reason = attempt
+                                        .failure
+                                        .as_ref()
+                                        .map(|f| f.to_string())
+                                        .unwrap_or_else(|| "probe verification failed".into())
+                                        .replace('\n', " ");
+                                    progress(&format!(
+                                        "candidate 1/1 ({}): FAIL (exit {}: {reason})",
+                                        strategy.name, attempt.exit_code
+                                    ));
+                                    failure = attempt.failure.clone().or_else(|| {
+                                        Some(Failure::ProbeInconclusive {
+                                            reason: "probe verification failed".into(),
+                                        })
+                                    });
+                                }
+                                attempts.push(attempt);
+                            }
+                            None => {
+                                failure = Some(Failure::ProbeInconclusive {
+                                    reason: "fingerprint produced no candidate strategies".into(),
+                                });
+                                exit_code = 24;
+                            }
+                        }
                     }
-                    None => print!("{yaml}"),
+                }
+                let mut yaml: Option<String> = None;
+                let mut recipe_id: Option<String> = None;
+                let winning_now = if failure.is_none() {
+                    winning.clone()
+                } else {
+                    None
+                };
+                if let Some(strategy) = winning_now {
+                    let id = match value(&args, "--id") {
+                        Some(id) => id,
+                        None => derive_recipe_id(&fingerprint.resolved_binary),
+                    };
+                    let last = attempts.last();
+                    let stamp = last.map(|attempt| attempt.window_stamp).unwrap_or(false)
+                        || strategy.window_stamp;
+                    let warnings = last
+                        .map(|attempt| attempt.warnings.clone())
+                        .unwrap_or_default();
+                    match render_recipe_verified(&fingerprint, &strategy, &id, stamp, &warnings) {
+                        Ok(rendered) => {
+                            let target_path = match &write {
+                                Some(Some(path)) => Some(PathBuf::from(path)),
+                                Some(None) => Some(local_recipes_dir().join(format!("{id}.yaml"))),
+                                None => None,
+                            };
+                            let mut write_ok = true;
+                            match target_path {
+                                Some(path) => match write_recipe_atomic(&path, &rendered) {
+                                    Ok(()) => println!(
+                                        "wrote draft recipe -> {} (schema v1 valid, tier: untested)",
+                                        path.display()
+                                    ),
+                                    Err(f) => {
+                                        exit_code = f.code();
+                                        failure = Some(f);
+                                        write_ok = false;
+                                    }
+                                },
+                                None => print!("{rendered}"),
+                            }
+                            if write_ok {
+                                yaml = Some(rendered);
+                                recipe_id = Some(id);
+                            }
+                        }
+                        Err(f) => {
+                            exit_code = f.code();
+                            failure = Some(f);
+                        }
+                    }
+                }
+                if let Some(path) = report_path.as_ref() {
+                    let report = render_report(&ReportData {
+                        fingerprint: &fingerprint,
+                        attempts: &attempts,
+                        failure: failure.as_ref(),
+                        exit_code,
+                        emitted_yaml: yaml.as_deref(),
+                        recipe_id: recipe_id.as_deref(),
+                    });
+                    match write_report_atomic(path, &report) {
+                        Ok(()) => {}
+                        Err(f) if failure.is_none() => {
+                            exit_code = f.code();
+                            failure = Some(f);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let final_failure = failure;
+                let code = match &final_failure {
+                    Some(f) => f.code(),
+                    None => exit_code,
+                };
+                if progress_json {
+                    let chosen = attempts
+                        .iter()
+                        .rev()
+                        .find(|attempt| attempt.exit_code == code);
+                    let failing_phase = chosen.and_then(|attempt| attempt.failing_phase);
+                    let leaked = chosen
+                        .map(|attempt| attempt.leaked_paths.len())
+                        .unwrap_or(0);
+                    eprintln!(
+                        "{}",
+                        stream.probe_complete(
+                            if code == 0 { "passed" } else { "failed" },
+                            code,
+                            failing_phase,
+                            leaked
+                        )
+                    );
+                }
+                if let Some(f) = final_failure {
+                    if progress_json {
+                        exit(code);
+                    }
+                    fail(f);
+                } else if exit_code != 0 {
+                    exit(exit_code);
                 }
             }
         }

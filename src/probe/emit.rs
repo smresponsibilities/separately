@@ -27,7 +27,7 @@ pub fn derive_recipe_id(binary: &Path) -> String {
     }
 }
 
-fn clean_path(path: &Path) -> String {
+pub(super) fn clean_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -62,6 +62,16 @@ pub fn render_recipe(
     fingerprint: &ProbeFingerprint,
     strategy: &CandidateStrategy,
     id: &str,
+) -> Result<String, Failure> {
+    render_recipe_verified(fingerprint, strategy, id, strategy.window_stamp, &[])
+}
+
+pub fn render_recipe_verified(
+    fingerprint: &ProbeFingerprint,
+    strategy: &CandidateStrategy,
+    id: &str,
+    window_stamp: bool,
+    extra_caveats: &[String],
 ) -> Result<String, Failure> {
     if id.is_empty()
         || !id
@@ -101,11 +111,16 @@ pub fn render_recipe(
         }
     }
     out.push_str("shareable_paths: []\n");
-    if strategy.window_stamp {
+    if window_stamp {
         out.push_str("window_stamp: true\n");
     }
     let mut caveats: Vec<String> = vec![];
-    for source in fingerprint.warnings.iter().chain(strategy.caveats.iter()) {
+    for source in fingerprint
+        .warnings
+        .iter()
+        .chain(strategy.caveats.iter())
+        .chain(extra_caveats.iter())
+    {
         let cleaned = sanitize_caveat(source);
         if !cleaned.is_empty() && !caveats.iter().any(|c| c == &cleaned) {
             caveats.push(cleaned);

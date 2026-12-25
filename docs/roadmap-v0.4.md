@@ -1,5 +1,7 @@
 # Milestone 5 — Intelligent App Prober & Empirical Leak Verifier (`v0.4.0`)
 
+**Status:** SEP-050 through SEP-055 are implemented and complete.
+
 Separately must never guess an isolation strategy at live-launch time: an app
 that ignores `--user-data-dir` or `%APPDATA%` usually does not crash — it
 silently opens or overwrites the user's real account. Milestone 5 therefore

@@ -52,7 +52,11 @@ The four tiers are `untested` (no evidence; `verified_os: []`, `last_verified: n
 
 The real-app workflow uploads one schema-1 JSON per OS, distinct from canary tests.
 It records the VS Code version and the last completed stage, not a blanket
-platform verdict. Launch and reopen require a renderer log in a session absent
+platform verdict. The same workflow also runs `separately probe <VSCODE_BIN>
+--verify --try-strategies --report probe-vscode.json` and uploads that
+secret-free probe report per OS as the probe evidence artifact. A draft recipe
+emitted by probing starts at `verification.tier: untested`; promotion still
+requires the evidence entry above. Launch and reopen require a renderer log in a session absent
 from the prelaunch snapshot and a lock owned by the active launcher. Previous
 logs remain untouched, including if a Windows process still holds a file open. A second launch of the same profile and a purge
 during use must exit 30 without changing ownership or disturbing the other profile.

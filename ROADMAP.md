@@ -82,11 +82,17 @@ Fix the two UX breakages every existing cloner ignores.
 
 ## Milestone 5 — Intelligent app prober and empirical leak verifier (`v0.4.0`)
 
-Read-only target fingerprinting plus sterile decoy-home verification before
-recommending an isolation strategy or emitting a local recipe. See
+**Status: complete.** SEP-050 through SEP-055 are implemented and covered by
+CI: read-only fingerprinting, sterile decoy-home verification, the bounded
+Tier 1 → Tier 2 → Tier 3 strategy ladder, schema-v1 draft recipe emission with
+local user recipes, OS-specific deep checks, structured secret-free reports and
+NDJSON progress, and the real-app VS Code probe E2E lane. Read-only target
+fingerprinting plus sterile decoy-home verification happen before recommending
+an isolation strategy or emitting a local recipe. See
 [docs/roadmap-v0.4.md](docs/roadmap-v0.4.md) for SEP-050 through SEP-055,
 including the static fingerprint matrix, bounded escalation ladder, deliverables,
-numbered substeps, tests, progress signals, and failure modes.
+numbered substeps, tests, progress signals, and failure modes, and
+[docs/probing-new-apps.md](docs/probing-new-apps.md) for usage.
 
 ## Scope kill gates
 
@@ -152,6 +158,7 @@ Milestone 0 (`v0.0.1`) is closed: SEP-001 through SEP-005 are implemented and co
 | OAuth guardrails (SEP-032) | `oauth_scheme` per recipe; `plan --json` carries `oauth_guidance`; the first `run` of a browser-URI recipe warns with the scheme and any other running profile, and `ack-oauth` / `--ack-oauth` / `--no-oauth-warn` control the warning |
 | Recipe-to-docs generator (SEP-042) | `separately docs-gen --out <dir>` reads every validated `recipes/*.yaml` sorted by slug and renders `docs/generated/compatibility.md`, the `site/separately/` landing page, the apps index, one static zero-tracker page per recipe (search-intent title, canonical link, `SoftwareApplication` JSON-LD, copyable `add`/`run`/`link`/`diff`/`remove --purge` commands from the recipe's real `shareable_paths`, OS isolation table, `window_stamp`/OAuth/`_MASReceipt` notes) and `sitemap.xml`; LF-normalized and byte-identical across Ubuntu, macOS and Windows; `separately docs-gen --check --out .` runs in CI on all three legs and exits `12` on drift |
 | Tray UI (SEP-041) | `separately tray` is a dependency-free native tray: Win32 notification icon and popup menu, macOS `NSStatusItem` helper compiled by `build.rs`, and Linux StatusNotifierItem + dbusmenu over the session bus. The shared menu model lists running/stopped profiles with disk usage and exposes Launch / Purge / Create plus Quit; every action calls the same `launch_profile`, `add_profile` and `remove_profile` core functions as the CLI. `build.rs` only compiles the Objective-C helper on macOS (no new crates); `tray_menu`/action tests are headless and Linux fails closed without a session bus. Measured Windows idle tray Working Set after 5 seconds: **9.37 MB** (< 30 MB gate, Private 1.52 MB) on the hosted Windows runner in [docs/verification/2026-12-windows-ci.md](docs/verification/2026-12-windows-ci.md) |
+| App prober and leak verifier (SEP-050–SEP-055) | **Complete:** `separately probe` fingerprints read-only (`--json`), verifies candidates in a sterile decoy home (`--verify`, exit `22`/`23`/`24`), runs the bounded Tier 1 → Tier 2 → Tier 3 ladder (`--try-strategies`), emits validated schema-v1 draft YAML (`--write`, always `tier: untested`, `shareable_paths: []`) that loads from local recipes (`SEPARATELY_RECIPES_DIR`, fail-closed exit `12`), adds OS-specific job/HWND/registry/bwrap-sentinel/cfprefsd checks, writes secret-free schema-1 reports (`--report`) with NDJSON progress (`--progress-json`) and `doctor --probe-env`, and runs a real VS Code probe E2E across Linux, Windows and macOS. See [docs/probing-new-apps.md](docs/probing-new-apps.md) and [docs/roadmap-v0.4.md](docs/roadmap-v0.4.md) |
 
 
 | Release pipeline, packaging and SBOM (SEP-043) | `fixtures/canary-app` is a `publish = false` workspace fixture (release builds, `cargo install` and archives ship only `separately`); `packaging/` holds versioned WinGet (zip + portable nested installer), Scoop, Homebrew **Formula** and AUR templates plus `render.sh` (LF, no unexpanded `{{...}}`; AppImage deferred for `v0.3.0`); `.github/workflows/release.yml` builds 4 targets (Windows x64 zip, Linux x64 tar.gz + `.deb`, macOS arm64/x64 tar.gz) on a single macOS runner (arm64 and x64 cross-compiled in one job), asserts each stripped binary is under 10 MB, writes LF `SHA256SUMS.txt`, generates a CycloneDX 1.6 `sbom.cdx.json`, fails license evidence when a locked runtime dependency lacks SPDX metadata, guards `assemble` + native validation jobs with `!cancelled()`, computes `targets_complete`, fails closed on tag releases when a target is missing while surfacing `targets_complete` in rehearsal summaries, validates rendered Homebrew Formula/Scoop/WinGet manifests plus a portable-archive smoke test, and publishes a GitHub Release only after all targets assemble and the Homebrew, Scoop, and WinGet validation jobs succeed; `v0.3.0` ships as a disclosed unsigned release (SignPath enrollment follows the first public release) per `docs/code-signing-policy.md`; `docs/release-checklist.md` documents the physical matrix and OS-scoped verification (hosted Windows checks in `docs/verification/2026-12-windows-ci.md`; `physical_verified` remains pending real hardware) |

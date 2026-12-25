@@ -365,6 +365,7 @@ fn landing_page(recipes: &[Recipe]) -> String {
     }
     body.push_str("</ul>\n");
     body.push_str("<h2>Isolation by OS</h2>\n<p>Windows uses per-profile <code>.lnk</code> shortcuts with an <code>AppUserModelId</code> and an in-process window stamper; Linux can run under bubblewrap with a filtered D-Bus session bus; macOS gets a wrapper <code>.app</code> with its own bundle identifier. Mac App Store bundles carrying <code>Contents/_MASReceipt/receipt</code> are refused because their container ignores an isolated data dir.</p>\n");
+    body.push_str("<h2>Probe an unlisted app</h2>\n<p><code>separately probe &lt;path&gt; --verify --try-strategies --write</code> fingerprints a desktop binary or bundle, verifies candidate isolation strategies in a sterile decoy home, and emits a schema-v1 draft recipe for unlisted apps. See <a href=\"https://github.com/smresponsibilities/separately/blob/main/docs/probing-new-apps.md\">docs/probing-new-apps.md</a>.</p>\n");
     page(title, description, SITE, &jsonld, &body)
 }
 

@@ -9,6 +9,7 @@ const ALPHA: &str = "alpha";
 const BETA: &str = "beta";
 const SHAREABLE_SETTINGS: &str = "User/settings.json";
 const SESSION_MARKER: &str = "User/globalStorage/separately-e2e-state.txt";
+static E2E_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Write after each completed stage so a hosted failure leaves exact partial proof.
 #[derive(Default)]
@@ -1352,8 +1353,74 @@ fn wait_for_distinct_aumid_windows() {
 }
 
 #[test]
+#[ignore = "probes the official VS Code desktop app; run only in real-app CI"]
+fn official_vscode_probe_verify_passes_without_leaks() {
+    let _serial = E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let installed_binary = std::env::var_os("SEPARATELY_E2E_VSCODE_BIN")
+        .map(PathBuf::from)
+        .expect("CI must set SEPARATELY_E2E_VSCODE_BIN to the official portable build");
+    assert!(
+        installed_binary.is_file(),
+        "VS Code executable does not exist: {}",
+        installed_binary.display()
+    );
+    let report_path = std::env::var_os("SEPARATELY_E2E_PROBE_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("probe-vscode.json"));
+    if let Some(parent) = report_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).expect("create probe report directory");
+    }
+    let base = TempTree::new();
+    let xdg = base.path().join("xdg");
+    let apps = base.path().join("apps");
+    fs::create_dir_all(&xdg).expect("create XDG data directory");
+    fs::create_dir_all(&apps).expect("create wrapper app directory");
+    let output = base_command(base.path(), &xdg, &apps)
+        .arg("probe")
+        .arg(&installed_binary)
+        .args(["--verify", "--try-strategies", "--report"])
+        .arg(&report_path)
+        .output()
+        .expect("run separately probe --verify --try-strategies on official VS Code");
+    checked(
+        output,
+        "official VS Code probe --verify --try-strategies --report",
+    );
+    let report = fs::read_to_string(&report_path).expect("read probe report JSON");
+    assert!(
+        report.contains("\"status\":\"passed\""),
+        "probe report did not pass: {report}"
+    );
+    assert!(
+        report.contains("\"exit_code\":0"),
+        "probe report exit code is not 0: {report}"
+    );
+    assert!(
+        report.contains("\"leaked_paths\":[]"),
+        "probe report reported leaks: {report}"
+    );
+    assert!(
+        report.contains("\"dual_instance\":\"passed\""),
+        "probe report did not verify dual instance PIDs: {report}"
+    );
+    assert!(
+        report.contains("\"emitted_yaml\":\"schema: 1"),
+        "probe report missing emitted recipe YAML: {report}"
+    );
+    assert!(
+        report.contains("verification:\\n  tier: untested"),
+        "emitted recipe is not tier untested: {report}"
+    );
+    assert!(
+        report.contains("shareable_paths: []"),
+        "emitted recipe has non-empty shareable_paths: {report}"
+    );
+}
+
+#[test]
 #[ignore = "downloads and launches the official VS Code desktop app; run only in real-app CI"]
 fn official_vscode_launches_two_isolated_persistent_profiles() {
+    let _serial = E2E_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut receipt = DesktopReceipt::default();
     receipt.record("started");
     let base = TempTree::new();

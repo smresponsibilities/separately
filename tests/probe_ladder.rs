@@ -29,6 +29,17 @@ impl Workspace {
         cmd.env("XDG_CONFIG_HOME", self.root.join("config"));
         cmd.env("APPDATA", self.root.join("appdata"));
         cmd.env("LOCALAPPDATA", self.root.join("appdata"));
+        if cfg!(target_os = "linux") {
+            let display_set = std::env::var("DISPLAY")
+                .map(|value| !value.is_empty())
+                .unwrap_or(false)
+                || std::env::var("WAYLAND_DISPLAY")
+                    .map(|value| !value.is_empty())
+                    .unwrap_or(false);
+            if !display_set {
+                cmd.env("DISPLAY", ":99");
+            }
+        }
         cmd
     }
 

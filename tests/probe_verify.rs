@@ -32,6 +32,17 @@ fn probe_canary(extra_args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_separately"));
     cmd.arg("probe").arg(&canary).arg("--verify");
     cmd.args(extra_args);
+    if cfg!(target_os = "linux") {
+        let display_set = std::env::var("DISPLAY")
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY")
+                .map(|value| !value.is_empty())
+                .unwrap_or(false);
+        if !display_set {
+            cmd.env("DISPLAY", ":99");
+        }
+    }
     for (key, value) in envs {
         cmd.env(key, value);
     }
