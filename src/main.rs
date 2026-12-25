@@ -242,8 +242,7 @@ fn main() {
                     Err(f) => fail(f),
                 };
                 let mut progress = |line: &str| eprintln!("{line}");
-                let winning: CandidateStrategy;
-                if try_strategies {
+                let winning: CandidateStrategy = if try_strategies {
                     let result = run_ladder(
                         &fingerprint.resolved_binary,
                         &fingerprint.candidate_strategies,
@@ -261,12 +260,12 @@ fn main() {
                                 }),
                         );
                     }
-                    winning = match result.winning_strategy {
+                    match result.winning_strategy {
                         Some(strategy) => strategy,
                         None => fail(Failure::ProbeInconclusive {
                             reason: "all candidate strategies failed".into(),
                         }),
-                    };
+                    }
                 } else {
                     let strategy = match fingerprint.candidate_strategies.first().cloned() {
                         Some(strategy) => strategy,
@@ -296,8 +295,8 @@ fn main() {
                         strategy.name,
                         attempt.duration_ms as f64 / 1000.0
                     ));
-                    winning = strategy;
-                }
+                    strategy
+                };
                 let id = match value(&args, "--id") {
                     Some(id) => id,
                     None => derive_recipe_id(&fingerprint.resolved_binary),
