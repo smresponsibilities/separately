@@ -71,7 +71,10 @@ fn generic_electron_with_url_protocol_text_is_not_a_vscode_fork() {
     let fingerprint = probe_path(&exe).unwrap();
     assert_eq!(fingerprint.framework, Framework::Electron);
     let first = &fingerprint.candidate_strategies[0];
-    assert_eq!(first.args, vec!["--user-data-dir={profile_dir}".to_string()]);
+    assert_eq!(
+        first.args,
+        vec!["--user-data-dir={profile_dir}".to_string()]
+    );
     assert!(!first.env.contains_key("VSCODE_CLI_DATA_DIR"));
     assert!(!first
         .args
@@ -281,8 +284,7 @@ fn gecko_is_detected_from_omni_ja_and_xul() {
         assert!(!candidate
             .args
             .iter()
-            .any(|arg| arg.starts_with("--user-data-dir")
-                || arg.starts_with("--extensions-dir")));
+            .any(|arg| arg.starts_with("--user-data-dir") || arg.starts_with("--extensions-dir")));
     }
     for candidate in fingerprint.candidate_strategies.iter().skip(1) {
         assert!(candidate.env.contains_key("TMPDIR"), "{candidate:?}");

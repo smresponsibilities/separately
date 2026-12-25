@@ -58,11 +58,10 @@ fn os_name() -> &'static str {
 }
 
 fn expected_pass(id: &str) -> bool {
-    match id {
-        "firefox" | "obsidian" => true,
-        "keepassxc" | "telegram" => cfg!(target_os = "linux"),
-        _ => false,
+    if matches!(id, "firefox" | "obsidian") {
+        return true;
     }
+    cfg!(target_os = "linux") && matches!(id, "keepassxc" | "telegram")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -569,32 +568,32 @@ fn process_list() -> Result<Vec<ProcEntry>, String> {
     Ok(entries)
 }
 
-#[cfg(windows)]
-fn process_list() -> Result<Vec<ProcEntry>, String> {
-    let script = r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|err| format!("cannot run powershell: {err}"))?;
-    if !output.status.success() {
-        return Err("powershell failed while listing processes".into());
+    #[cfg(windows)]
+    fn process_list() -> Result<Vec<ProcEntry>, String> {
+        let script = r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .map_err(|err| format!("cannot run powershell: {err}"))?;
+        if !output.status.success() {
+            return Err("powershell failed while listing processes".into());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut entries = Vec::new();
+        for line in text.lines() {
+            let Some((pid_text, command)) = line.split_once('|') else {
+                continue;
+            };
+            let Ok(pid) = pid_text.trim().parse::<u32>() else {
+                continue;
+            };
+            entries.push(ProcEntry {
+                pid,
+                command: command.trim().to_string(),
+            });
+        }
+        Ok(entries)
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut entries = Vec::new();
-    for line in text.lines() {
-        let Some((pid_text, command)) = line.split_once('|') else {
-            continue;
-        };
-        let Ok(pid) = pid_text.trim().parse::<u32>() else {
-            continue;
-        };
-        entries.push(ProcEntry {
-            pid,
-            command: command.trim().to_string(),
-        });
-    }
-    Ok(entries)
-}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn process_list() -> Result<Vec<ProcEntry>, String> {
@@ -795,12 +794,18 @@ fn adversarial_probe_gauntlet() {
         panic!("cannot create gauntlet output directory: {error}");
     }
     let mut excludes = vec![fs::canonicalize(&out_dir).unwrap_or(out_dir.clone())];
-    for name in ["GITHUB_WORKSPACE", "CARGO_TARGET_DIR"] {
+    for name in ["GITHUB_WORKSPACE", "CARGO_TARGET_DIR", "RUNNER_TEMP"] {
         if let Ok(value) = env::var(name) {
             if !value.is_empty() {
                 let path = PathBuf::from(value);
                 excludes.push(fs::canonicalize(&path).unwrap_or(path));
             }
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let runner_dir = PathBuf::from(home).join("actions-runner");
+        if runner_dir.is_dir() {
+            excludes.push(fs::canonicalize(&runner_dir).unwrap_or(runner_dir));
         }
     }
     let host_values: Vec<String> = ["HOME", "USERPROFILE", "APPDATA"]
@@ -947,7 +952,10 @@ fn adversarial_probe_gauntlet() {
         let code = output.status.code().unwrap_or(-1);
         let mut app_failures: Vec<String> = Vec::new();
 
-        match wait_for_orphans(&binary, &baseline_proxy) {
+        match wait_for_orphans(
+            &fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone()),
+            &baseline_proxy,
+        ) {
             Ok(orphans) if !orphans.is_empty() => {
                 let labels: Vec<String> = orphans
                     .iter()
@@ -1073,7 +1081,7 @@ fn adversarial_probe_gauntlet() {
                     app_failures.push("passing report has a failing_phase".into());
                 }
             }
-        } else if matches!(code, 22 | 23 | 24) {
+        } else if matches!(code, 22..=24) {
             verdict = format!("FAIL-CLOSED (exit {code})");
             detail = report
                 .as_ref()

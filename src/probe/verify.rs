@@ -128,10 +128,16 @@ impl Session {
         decoy_home: &Path,
         label: &str,
     ) -> Result<(), Failure> {
-        let mut cmd = Command::new(binary);
-        for arg in &strategy.args {
-            cmd.arg(fill_profile(arg, profile_dir));
-        }
+        #[cfg(target_os = "linux")]
+        let mut cmd = linux_spawn_command(binary, strategy, profile_dir, decoy_home);
+        #[cfg(not(target_os = "linux"))]
+        let mut cmd = {
+            let mut cmd = Command::new(binary);
+            for arg in &strategy.args {
+                cmd.arg(fill_profile(arg, profile_dir));
+            }
+            cmd
+        };
         cmd.env("HOME", decoy_home);
         cmd.env("USERPROFILE", decoy_home);
         cmd.env("APPDATA", decoy_home.join("AppData").join("Roaming"));
@@ -490,6 +496,95 @@ fn fill_profile(text: &str, profile_dir: &Path) -> String {
     let sep = std::path::MAIN_SEPARATOR;
     text.replace("{profile_dir}/", &format!("{dir}{sep}"))
         .replace("{profile_dir}", &dir)
+}
+
+#[cfg(target_os = "linux")]
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn effective_home(
+    strategy: &CandidateStrategy,
+    profile_dir: &Path,
+    decoy_home: &Path,
+) -> PathBuf {
+    match strategy.env.get("HOME") {
+        Some(value) => PathBuf::from(fill_profile(value, profile_dir)),
+        None => decoy_home.to_path_buf(),
+    }
+}
+
+/// On Linux, run the app under bubblewrap with the host home overlaid by the
+/// strategy-effective home. Apps that resolve their home through `/etc/passwd`
+/// (for example LibreOffice's `osl_getHomeDir`) then still write inside the
+/// decoy/profile tree instead of mutating the real `$HOME`.
+#[cfg(target_os = "linux")]
+fn linux_spawn_command(
+    binary: &Path,
+    strategy: &CandidateStrategy,
+    profile_dir: &Path,
+    decoy_home: &Path,
+) -> Command {
+    let Some(bwrap) = find_on_path("bwrap") else {
+        let mut cmd = Command::new(binary);
+        for arg in &strategy.args {
+            cmd.arg(fill_profile(arg, profile_dir));
+        }
+        return cmd;
+    };
+    let host_home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    if let Some(host_home) = host_home {
+        let effective = effective_home(strategy, profile_dir, decoy_home);
+        if effective != host_home && fs::create_dir_all(&effective).is_ok() {
+            let mut cmd = Command::new(&bwrap);
+            cmd.args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--bind",
+                "/dev",
+                "/dev",
+                "--proc",
+                "/proc",
+            ]);
+            for dir in ["/tmp", "/run"] {
+                if Path::new(dir).is_dir() {
+                    cmd.args(["--bind", dir, dir]);
+                }
+            }
+            cmd.arg("--bind").arg(&effective).arg(&host_home);
+            if let Ok(canonical_binary) = fs::canonicalize(binary) {
+                if let Ok(relative) = canonical_binary.strip_prefix(&host_home) {
+                    if let Some(first) = relative.components().next() {
+                        let expose = host_home.join(first.as_os_str());
+                        if expose.exists() && expose != host_home {
+                            let mountpoint = effective.join(first.as_os_str());
+                            if fs::create_dir_all(&mountpoint).is_ok() {
+                                cmd.arg("--ro-bind").arg(&expose).arg(&expose);
+                            }
+                        }
+                    }
+                }
+            }
+            cmd.args(["--die-with-parent", "--"]);
+            cmd.arg(binary);
+            for arg in &strategy.args {
+                cmd.arg(fill_profile(arg, profile_dir));
+            }
+            return cmd;
+        }
+    }
+    let mut cmd = Command::new(binary);
+    for arg in &strategy.args {
+        cmd.arg(fill_profile(arg, profile_dir));
+    }
+    cmd
 }
 
 fn make_workdir() -> Result<PathBuf, Failure> {

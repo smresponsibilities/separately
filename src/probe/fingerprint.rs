@@ -1290,7 +1290,7 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
         }
     }
 
-    if framework.is_none() {
+    if framework.is_none() && os_key() == "windows" {
         if let Some(hit) = file_contains_any(
             &target.resolved_binary,
             &[b"WebView2Loader.dll", b"WebView2"],

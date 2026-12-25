@@ -68,6 +68,7 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
     let ws = Workspace::new("write");
     let canary = common::canary_app();
+    let report = ws.root.join("ladder-report.json");
     let mut probe_cmd = ws.cmd();
     probe_cmd
         .arg("probe")
@@ -78,7 +79,9 @@ fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
             "--id",
             "canary-app",
             "--write",
+            "--report",
         ])
+        .arg(&report)
         .env("CANARY_IGNORE_USER_DATA_DIR", "1");
     let probe = probe_cmd.output().unwrap();
     assert_ok(&probe, "probe ladder");
@@ -90,6 +93,12 @@ fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
     assert!(!stderr.contains("candidate 3/3 ("), "{stderr}");
     let stdout = String::from_utf8_lossy(&probe.stdout);
     assert!(stdout.contains("wrote draft recipe ->"), "{stdout}");
+    let report_text = fs::read_to_string(&report).unwrap();
+    assert!(
+        report_text.contains("\"leaked_paths\":[]"),
+        "passing ladder report must not aggregate failed-attempt leaks: {report_text}"
+    );
+    assert!(report_text.contains("\"status\":\"passed\""), "{report_text}");
 
     let path = ws.recipe_path("canary-app");
     assert!(path.is_file(), "missing {}", path.display());

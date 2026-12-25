@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -462,8 +463,9 @@ def extract_appimage(archive, destination):
     return extracted
 
 
-def extract_msi(archive, destination):
+def extract_msi(archive, destination, names):
     destination.mkdir(parents=True, exist_ok=True)
+    errors = []
     try:
         run_command(
             [
@@ -474,17 +476,77 @@ def extract_msi(archive, destination):
                 "TARGETDIR=%s" % destination,
             ]
         )
-    except Exception:
-        seven = find_seven_zip()
-        if not seven:
-            raise
-        run_command([seven, "x", "-y", "-o%s" % destination, str(archive)])
-        for cab in destination.rglob("*.cab"):
-            cab_dir = cab.parent / (cab.stem + "-cab")
-            try:
-                run_command([seven, "x", "-y", "-o%s" % cab_dir, str(cab)])
-            except Exception:
-                pass
+    except Exception as error:
+        errors.append(str(error))
+    deadline = time.time() + 60
+    empty_since = None
+    while time.time() < deadline:
+        found = find_file(destination, names, executable_only=False)
+        if found:
+            return found
+        has_any = next(destination.rglob("*"), None) is not None
+        if not has_any:
+            if empty_since is None:
+                empty_since = time.time()
+            elif time.time() - empty_since > 5:
+                break
+        else:
+            empty_since = None
+        time.sleep(1)
+    seven = find_seven_zip()
+    if seven:
+        try:
+            run_command([seven, "x", "-y", "-o%s" % destination, str(archive)])
+        except Exception as error:
+            errors.append(str(error))
+        for _ in range(2):
+            nested = list(destination.rglob("*.cab")) + list(
+                destination.rglob("*.msi")
+            )
+            nested = [
+                item
+                for item in nested
+                if item.resolve() != archive.resolve()
+            ]
+            if not nested:
+                break
+            for nested_file in nested:
+                nested_dir = nested_file.parent / (
+                    nested_file.stem + "-extracted"
+                )
+                try:
+                    run_command(
+                        [seven, "x", "-y", "-o%s" % nested_dir, str(nested_file)]
+                    )
+                except Exception:
+                    pass
+            found = find_file(destination, names, executable_only=False)
+            if found:
+                return found
+    try:
+        run_command(["msiexec", "/i", str(archive), "/qn", "/norestart"])
+    except Exception as error:
+        errors.append(str(error))
+    roots = [
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    for root in roots:
+        if root and Path(root).is_dir():
+            found = find_file(Path(root), names, executable_only=False)
+            if found:
+                return found
+    sample = []
+    if destination.is_dir():
+        sample = [
+            str(path)
+            for path in sorted(destination.rglob("*"))[:20]
+        ]
+    raise RuntimeError(
+        "MSI extraction failed for %s (errors: %s; sample: %s)"
+        % (archive, " | ".join(errors), sample)
+    )
 
 
 def extract_nsis(archive, destination):
@@ -600,9 +662,11 @@ def install_app(app_id, entry, cache_dir, install_dir, out_dir):
                     if apprun.exists():
                         found = apprun
             elif extractor == "msi":
-                extract_msi(archive, extract_dir)
-                names = [name + ".exe" if not name.lower().endswith(".exe") else name for name in names]
-                found = find_file(extract_dir, names, executable_only=False)
+                names = [
+                    name + ".exe" if not name.lower().endswith(".exe") else name
+                    for name in names
+                ]
+                found = extract_msi(archive, extract_dir, names)
             elif extractor == "nsis":
                 extracted = extract_nsis(archive, extract_dir)
                 found = find_file(extracted, ["Obsidian.exe"], executable_only=False)
