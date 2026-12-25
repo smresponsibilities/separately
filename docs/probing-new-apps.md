@@ -29,9 +29,9 @@ host's real `$HOME` / `%APPDATA%` untouched.
 
    The verifier launches two concurrent instances against a temporary
    `decoy_home` seeded with `.ssh/probe_sentinel` and `.probe_canary`, overrides
-   the app's outer `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`XDG_*` paths,
-   and runs four phases: bootstrap, dual-instance stability, clean teardown, and
-   a recursive pre/post decoy diff.
+   the app's outer `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`XDG_*`/temp
+   paths, and runs four phases: bootstrap, dual-instance stability, clean
+   teardown, and a recursive pre/post decoy diff.
 
 3. **Run the bounded strategy ladder and emit a draft recipe.**
 
@@ -97,8 +97,8 @@ flag override to the recipe so the app writes inside `{profile_dir}`:
   `VSCODE_CLI_DATA_DIR: "{profile_dir}/cli"` or
   `WEBVIEW2_USER_DATA_FOLDER: "{profile_dir}"`).
 - Otherwise try the Tier 2 OS environment overrides (`HOME`, `XDG_CONFIG_HOME`,
-  `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `APPDATA`, `LOCALAPPDATA`) or a
-  flag-specific override.
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `TMPDIR`/`TEMP`/`TMP`,
+  `APPDATA`, `LOCALAPPDATA`) or a flag-specific override.
 - If an upstream cache genuinely cannot be redirected (for example VS Code's
   `.vscode/argv.json`), record it in `caveats` instead of claiming zero leaks.
   The verifier tolerates `.vscode/argv.json` as a known non-auth upstream file.

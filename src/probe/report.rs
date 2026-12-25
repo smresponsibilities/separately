@@ -258,16 +258,6 @@ fn failing_phase_for(attempts: &[VerifyAttempt], exit_code: i32) -> Option<u8> {
         .and_then(|attempt| attempt.failing_phase)
 }
 
-fn collect_leaked_paths(attempts: &[VerifyAttempt]) -> Vec<String> {
-    let mut paths = BTreeSet::new();
-    for attempt in attempts {
-        for leak in &attempt.leaked_paths {
-            paths.insert(leak.rel_path.clone());
-        }
-    }
-    paths.into_iter().collect()
-}
-
 fn collect_os_checks(attempts: &[VerifyAttempt]) -> BTreeMap<String, String> {
     let mut checks = BTreeMap::new();
     for attempt in attempts {
@@ -321,10 +311,30 @@ fn attempt_json(redactor: &Redactor, index: usize, attempt: &VerifyAttempt) -> S
 
 pub fn render_report(data: &ReportData<'_>) -> String {
     let redactor = Redactor::new();
-    let leaked_paths: Vec<String> = collect_leaked_paths(data.attempts)
-        .into_iter()
-        .map(|path| redactor.apply(&path))
-        .collect();
+    let leaked_paths: Vec<String> = if data.exit_code == 0 {
+        vec![]
+    } else {
+        let matching: Vec<&VerifyAttempt> = data
+            .attempts
+            .iter()
+            .filter(|attempt| attempt.exit_code == data.exit_code)
+            .collect();
+        let source: Vec<&VerifyAttempt> = if matching.is_empty() {
+            data.attempts.iter().collect()
+        } else {
+            matching
+        };
+        let mut paths = BTreeSet::new();
+        for attempt in source {
+            for leak in &attempt.leaked_paths {
+                paths.insert(leak.rel_path.clone());
+            }
+        }
+        paths
+            .into_iter()
+            .map(|path| redactor.apply(&path))
+            .collect()
+    };
     let os_checks = collect_os_checks(data.attempts);
     let warnings: Vec<String> = collect_warnings(data.fingerprint, data.attempts)
         .into_iter()

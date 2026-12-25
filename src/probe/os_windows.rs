@@ -7,7 +7,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    TerminateJobObject, JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Registry::{
@@ -97,6 +97,13 @@ impl ProbeJob {
 
     pub fn contains(&self, pid: u32) -> bool {
         self.pids().contains(&pid)
+    }
+
+    pub fn terminate(&self) {
+        unsafe {
+            let job = HANDLE(self.handle as *mut c_void);
+            let _ = TerminateJobObject(job, 1);
+        }
     }
 }
 

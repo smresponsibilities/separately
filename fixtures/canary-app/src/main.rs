@@ -66,10 +66,23 @@ fn main() {
         "--ignore-user-data-dir",
         "CANARY_IGNORE_USER_DATA_DIR",
     );
+    let reject_user_data_dir = flag(
+        &args,
+        "--reject-user-data-dir",
+        "CANARY_REJECT_USER_DATA_DIR",
+    );
+    if reject_user_data_dir
+        && args
+            .iter()
+            .any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir="))
+    {
+        eprintln!("canary-app: --user-data-dir is not accepted");
+        exit(2);
+    }
     let no_write = flag(&args, "--no-write", "CANARY_NO_WRITE");
     let collapse_second = flag(&args, "--collapse-second", "CANARY_COLLAPSE_SECOND");
     let leak_home = arg(&args, "--leak-home").or_else(|| env_nonempty("CANARY_LEAK_HOME"));
-    let dir = if ignore_user_data_dir {
+    let dir = if ignore_user_data_dir || reject_user_data_dir {
         default_data_dir()
     } else {
         match arg(&args, "--user-data-dir") {

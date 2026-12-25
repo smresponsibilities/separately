@@ -59,6 +59,54 @@ fn fingerprints_a_generic_electron_bundle() {
 }
 
 #[test]
+fn generic_electron_with_url_protocol_text_is_not_a_vscode_fork() {
+    let root = tmp("electron-url-protocol");
+    let exe = exe_path(&root, "note-app");
+    write_executable(&exe, b"MZ\x90\x00");
+    write_file(
+        &root.join("resources").join("app.asar"),
+        br#"{"files":{"main.js":{"size":64}},"urlProtocol":"note-app"}"#,
+    );
+
+    let fingerprint = probe_path(&exe).unwrap();
+    assert_eq!(fingerprint.framework, Framework::Electron);
+    let first = &fingerprint.candidate_strategies[0];
+    assert_eq!(
+        first.args,
+        vec!["--user-data-dir={profile_dir}".to_string()]
+    );
+    assert!(!first.env.contains_key("VSCODE_CLI_DATA_DIR"));
+    assert!(!first
+        .args
+        .iter()
+        .any(|arg| arg == "--extensions-dir={profile_dir}/extensions"));
+    for candidate in fingerprint.candidate_strategies.iter().skip(1) {
+        assert!(candidate.env.contains_key("TMPDIR"), "{candidate:?}");
+        assert!(candidate.env.contains_key("TEMP"), "{candidate:?}");
+        assert!(candidate.env.contains_key("TMP"), "{candidate:?}");
+        assert!(!candidate.env.contains_key("VSCODE_CLI_DATA_DIR"));
+        assert!(!candidate
+            .args
+            .iter()
+            .any(|arg| arg == "--extensions-dir={profile_dir}/extensions"));
+    }
+    #[cfg(target_os = "linux")]
+    for candidate in fingerprint.candidate_strategies.iter().skip(1) {
+        assert_eq!(
+            candidate.env.get("XDG_STATE_HOME").map(String::as_str),
+            Some("{profile_dir}/state")
+        );
+    }
+    #[cfg(target_os = "windows")]
+    for candidate in fingerprint.candidate_strategies.iter().skip(1) {
+        assert_eq!(
+            candidate.env.get("APPDATA").map(String::as_str),
+            Some("{profile_dir}/appdata")
+        );
+    }
+}
+
+#[test]
 fn fingerprints_a_vscode_fork_from_product_json() {
     let root = tmp("vscode");
     let exe = exe_path(&root, "code");
@@ -220,9 +268,29 @@ fn gecko_is_detected_from_omni_ja_and_xul() {
     assert_eq!(fingerprint.framework, Framework::Gecko);
     assert_eq!(fingerprint.confidence, Confidence::High);
     let first = &fingerprint.candidate_strategies[0];
+    assert_eq!(
+        first.args,
+        vec![
+            "--profile".to_string(),
+            "{profile_dir}".to_string(),
+            "--no-remote".to_string()
+        ]
+    );
     assert!(first.args.contains(&"--profile".to_string()));
     assert!(first.args.contains(&"{profile_dir}".to_string()));
     assert!(first.args.contains(&"--no-remote".to_string()));
+    for candidate in &fingerprint.candidate_strategies {
+        assert!(!candidate.env.contains_key("VSCODE_CLI_DATA_DIR"));
+        assert!(!candidate
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("--user-data-dir") || arg.starts_with("--extensions-dir")));
+    }
+    for candidate in fingerprint.candidate_strategies.iter().skip(1) {
+        assert!(candidate.env.contains_key("TMPDIR"), "{candidate:?}");
+        assert!(candidate.env.contains_key("TEMP"), "{candidate:?}");
+        assert!(candidate.env.contains_key("TMP"), "{candidate:?}");
+    }
 }
 
 #[test]

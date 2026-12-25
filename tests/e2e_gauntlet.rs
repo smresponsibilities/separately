@@ -1,0 +1,1153 @@
+use separately::{parse_recipe, VerificationTier};
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+struct AppSpec {
+    id: &'static str,
+    name: &'static str,
+    env_bin: &'static str,
+    env_version: &'static str,
+}
+
+const APPS: &[AppSpec] = &[
+    AppSpec {
+        id: "firefox",
+        name: "Firefox",
+        env_bin: "SEPARATELY_GAUNTLET_FIREFOX_BIN",
+        env_version: "SEPARATELY_GAUNTLET_FIREFOX_VERSION",
+    },
+    AppSpec {
+        id: "telegram",
+        name: "Telegram Desktop",
+        env_bin: "SEPARATELY_GAUNTLET_TELEGRAM_BIN",
+        env_version: "SEPARATELY_GAUNTLET_TELEGRAM_VERSION",
+    },
+    AppSpec {
+        id: "keepassxc",
+        name: "KeePassXC",
+        env_bin: "SEPARATELY_GAUNTLET_KEEPASSXC_BIN",
+        env_version: "SEPARATELY_GAUNTLET_KEEPASSXC_VERSION",
+    },
+    AppSpec {
+        id: "libreoffice",
+        name: "LibreOffice",
+        env_bin: "SEPARATELY_GAUNTLET_LIBREOFFICE_BIN",
+        env_version: "SEPARATELY_GAUNTLET_LIBREOFFICE_VERSION",
+    },
+    AppSpec {
+        id: "obsidian",
+        name: "Obsidian",
+        env_bin: "SEPARATELY_GAUNTLET_OBSIDIAN_BIN",
+        env_version: "SEPARATELY_GAUNTLET_OBSIDIAN_VERSION",
+    },
+];
+
+fn os_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+fn expected_pass(id: &str) -> bool {
+    if matches!(id, "firefox" | "obsidian") {
+        return true;
+    }
+    cfg!(target_os = "linux") && matches!(id, "keepassxc" | "telegram")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    String(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(map) => map.get(key),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Number(value) => value.parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    fn is_null(&self) -> bool {
+        matches!(self, Json::Null)
+    }
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonParser {
+    fn parse(text: &str) -> Result<Json, String> {
+        let mut parser = JsonParser {
+            chars: text.chars().collect(),
+            pos: 0,
+        };
+        let value = parser.value()?;
+        parser.skip_ws();
+        if parser.pos != parser.chars.len() {
+            return Err(format!("trailing JSON input at char {}", parser.pos));
+        }
+        Ok(value)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(ch) = self.chars.get(self.pos) {
+            if ch.is_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn expect(&mut self, expected: char) -> Result<(), String> {
+        self.skip_ws();
+        if self.peek() == Some(expected) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(format!("expected '{expected}' at char {}", self.pos))
+        }
+    }
+
+    fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
+        for expected in word.chars() {
+            if self.peek() != Some(expected) {
+                return Err(format!("invalid literal at char {}", self.pos));
+            }
+            self.pos += 1;
+        }
+        Ok(value)
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some('{') => self.object(),
+            Some('[') => self.array(),
+            Some('"') => Ok(Json::String(self.string()?)),
+            Some('t') => self.literal("true", Json::Bool(true)),
+            Some('f') => self.literal("false", Json::Bool(false)),
+            Some('n') => self.literal("null", Json::Null),
+            Some(ch) if ch == '-' || ch.is_ascii_digit() => self.number(),
+            Some(ch) => Err(format!("unexpected '{ch}' at char {}", self.pos)),
+            None => Err("unexpected end of JSON".into()),
+        }
+    }
+
+    fn object(&mut self) -> Result<Json, String> {
+        self.expect('{')?;
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some('}') {
+            self.pos += 1;
+            return Ok(Json::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.expect(':')?;
+            let value = self.value()?;
+            map.insert(key, value);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => self.pos += 1,
+                Some('}') => {
+                    self.pos += 1;
+                    return Ok(Json::Object(map));
+                }
+                _ => return Err(format!("expected ',' or '}}' at char {}", self.pos)),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<Json, String> {
+        self.expect('[')?;
+        let mut values = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(']') {
+            self.pos += 1;
+            return Ok(Json::Array(values));
+        }
+        loop {
+            values.push(self.value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => self.pos += 1,
+                Some(']') => {
+                    self.pos += 1;
+                    return Ok(Json::Array(values));
+                }
+                _ => return Err(format!("expected ',' or ']' at char {}", self.pos)),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        if self.peek() != Some('"') {
+            return Err(format!("expected string at char {}", self.pos));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while let Some(ch) = self.peek() {
+            self.pos += 1;
+            match ch {
+                '"' => return Ok(out),
+                '\\' => {
+                    let escape = self
+                        .peek()
+                        .ok_or_else(|| "unterminated string escape".to_string())?;
+                    self.pos += 1;
+                    match escape {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        'b' => out.push('\u{0008}'),
+                        'f' => out.push('\u{000c}'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => {
+                            let high = self.hex4()?;
+                            let code = if (0xD800..=0xDBFF).contains(&high) {
+                                if self.peek() == Some('\\') {
+                                    self.pos += 1;
+                                    if self.peek() != Some('u') {
+                                        return Err("invalid surrogate pair".into());
+                                    }
+                                    self.pos += 1;
+                                    let low = self.hex4()?;
+                                    if !(0xDC00..=0xDFFF).contains(&low) {
+                                        return Err("invalid surrogate pair".into());
+                                    }
+                                    0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+                                } else {
+                                    return Err("unpaired surrogate".into());
+                                }
+                            } else {
+                                high
+                            };
+                            let decoded = char::from_u32(code)
+                                .ok_or_else(|| "invalid unicode escape".to_string())?;
+                            out.push(decoded);
+                        }
+                        other => return Err(format!("invalid escape '\\{other}'")),
+                    }
+                }
+                ch if (ch as u32) < 0x20 => return Err("control character in string".into()),
+                other => out.push(other),
+            }
+        }
+        Err("unterminated string".into())
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let ch = self
+                .peek()
+                .ok_or_else(|| "truncated unicode escape".to_string())?;
+            self.pos += 1;
+            let digit = ch
+                .to_digit(16)
+                .ok_or_else(|| "invalid unicode escape".to_string())?;
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.pos;
+        while let Some(ch) = self.peek() {
+            if ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.' | 'e' | 'E') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return Err("invalid number".into());
+        }
+        let text: String = self.chars[start..self.pos].iter().collect();
+        Ok(Json::Number(text))
+    }
+}
+
+fn parse_json(text: &str) -> Result<Json, String> {
+    JsonParser::parse(text)
+}
+
+fn json_string<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Json::as_str)
+}
+
+fn json_i64(value: &Json, key: &str) -> Option<i64> {
+    value.get(key).and_then(Json::as_i64)
+}
+
+fn json_string_array(value: &Json, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Json::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_pid(message: &str, label: &str) -> Option<u32> {
+    let needle = format!("{label} pid=");
+    let start = message.find(&needle)? + needle.len();
+    let digits: String = message[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+fn progress_phase2_pids(events: &[Json]) -> Option<(u32, u32)> {
+    for event in events {
+        if json_string(event, "event") == Some("phase_progress") {
+            if let Some(message) = json_string(event, "message") {
+                if let (Some(a), Some(b)) = (
+                    extract_pid(message, "probe-a"),
+                    extract_pid(message, "probe-b"),
+                ) {
+                    return Some((a, b));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn validate_progress(stderr: &str, exit_code: i32) -> Result<Vec<Json>, String> {
+    let mut events = Vec::new();
+    for (index, line) in stderr.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let value = parse_json(trimmed).map_err(|err| {
+            format!(
+                "stderr line {} is not valid JSON ({err}): {trimmed}",
+                index + 1
+            )
+        })?;
+        if !matches!(value, Json::Object(_)) {
+            return Err(format!("stderr line {} is not a JSON object", index + 1));
+        }
+        if json_i64(&value, "schema") != Some(1) {
+            return Err(format!("stderr line {} has no schema 1", index + 1));
+        }
+        if json_string(&value, "event").is_none() {
+            return Err(format!("stderr line {} has no event name", index + 1));
+        }
+        if json_i64(&value, "timestamp_ms").is_none() {
+            return Err(format!("stderr line {} has no timestamp_ms", index + 1));
+        }
+        events.push(value);
+    }
+    if events.is_empty() {
+        return Err("no NDJSON progress events were written to stderr".into());
+    }
+    let last = events.last().expect("events is non-empty");
+    if json_string(last, "event") != Some("probe_complete") {
+        return Err("the last progress event is not probe_complete".into());
+    }
+    if json_i64(last, "exit_code") != Some(i64::from(exit_code)) {
+        return Err(format!(
+            "probe_complete exit_code does not match process exit {exit_code}"
+        ));
+    }
+    let expected_status = if exit_code == 0 { "passed" } else { "failed" };
+    if json_string(last, "status") != Some(expected_status) {
+        return Err(format!("probe_complete status is not {expected_status}"));
+    }
+    Ok(events)
+}
+
+type FsSnapshot = BTreeMap<String, (u8, u64, u128)>;
+
+fn host_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = ["HOME", "USERPROFILE", "APPDATA"]
+        .iter()
+        .filter_map(|name| env::var(name).ok())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .map(|path| fs::canonicalize(&path).unwrap_or(path))
+        .collect();
+    roots.sort_by_key(|path| path.components().count());
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if kept.iter().any(|ancestor| root.starts_with(ancestor)) {
+            continue;
+        }
+        kept.push(root);
+    }
+    kept
+}
+
+fn walk_snapshot(path: &Path, excludes: &[PathBuf], snapshot: &mut FsSnapshot) {
+    if excludes
+        .iter()
+        .any(|exclude| path == exclude || path.starts_with(exclude))
+    {
+        return;
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let file_type = metadata.file_type();
+    let kind = if file_type.is_symlink() {
+        2u8
+    } else if file_type.is_dir() {
+        1u8
+    } else if file_type.is_file() {
+        0u8
+    } else {
+        3u8
+    };
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let len = if kind == 1 { 0 } else { metadata.len() };
+    snapshot.insert(
+        path.to_string_lossy().into_owned(),
+        (kind, len, if kind == 1 { 0 } else { mtime }),
+    );
+    if file_type.is_dir() {
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                walk_snapshot(&entry.path(), excludes, snapshot);
+            }
+        }
+    }
+}
+
+fn host_snapshot(excludes: &[PathBuf]) -> Result<FsSnapshot, String> {
+    let mut snapshot = FsSnapshot::new();
+    let roots = host_roots();
+    if roots.is_empty() {
+        return Err("no host HOME/USERPROFILE/APPDATA directory found".into());
+    }
+    for root in roots {
+        walk_snapshot(&root, excludes, &mut snapshot);
+    }
+    Ok(snapshot)
+}
+
+fn snapshot_diff(before: &FsSnapshot, after: &FsSnapshot) -> Vec<String> {
+    let mut diffs = Vec::new();
+    for (path, value) in after {
+        match before.get(path) {
+            Some(old) if old == value => {}
+            Some(_) => diffs.push(format!("changed {path}")),
+            None => diffs.push(format!("added {path}")),
+        }
+    }
+    for path in before.keys() {
+        if !after.contains_key(path) {
+            diffs.push(format!("removed {path}"));
+        }
+    }
+    diffs.sort();
+    diffs
+}
+
+struct ProcEntry {
+    pid: u32,
+    command: String,
+}
+
+#[cfg(target_os = "linux")]
+fn process_list() -> Result<Vec<ProcEntry>, String> {
+    let mut entries = Vec::new();
+    let dir = fs::read_dir("/proc").map_err(|err| format!("cannot read /proc: {err}"))?;
+    for entry in dir.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let path = entry.path();
+        let cmdline = fs::read(path.join("cmdline")).unwrap_or_default();
+        let mut command = String::new();
+        for part in cmdline.split(|byte| *byte == 0) {
+            if part.is_empty() {
+                continue;
+            }
+            if !command.is_empty() {
+                command.push(' ');
+            }
+            command.push_str(&String::from_utf8_lossy(part));
+        }
+        if command.is_empty() {
+            if let Ok(comm) = fs::read_to_string(path.join("comm")) {
+                command = comm.trim().to_string();
+            }
+        }
+        entries.push(ProcEntry { pid, command });
+    }
+    Ok(entries)
+}
+
+#[cfg(target_os = "macos")]
+fn process_list() -> Result<Vec<ProcEntry>, String> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .map_err(|err| format!("cannot run ps: {err}"))?;
+    if !output.status.success() {
+        return Err("ps failed while listing processes".into());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(pid) = parts.next().and_then(|value| value.parse::<u32>().ok()) else {
+            continue;
+        };
+        let command = parts.next().unwrap_or("").trim().to_string();
+        entries.push(ProcEntry { pid, command });
+    }
+    Ok(entries)
+}
+
+#[cfg(windows)]
+fn process_list() -> Result<Vec<ProcEntry>, String> {
+    let script =
+        r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|err| format!("cannot run powershell: {err}"))?;
+    if !output.status.success() {
+        return Err("powershell failed while listing processes".into());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let Some((pid_text, command)) = line.split_once('|') else {
+            continue;
+        };
+        let Ok(pid) = pid_text.trim().parse::<u32>() else {
+            continue;
+        };
+        entries.push(ProcEntry {
+            pid,
+            command: command.trim().to_string(),
+        });
+    }
+    Ok(entries)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn process_list() -> Result<Vec<ProcEntry>, String> {
+    Ok(Vec::new())
+}
+
+fn proxy_pids(processes: &[ProcEntry]) -> BTreeSet<u32> {
+    processes
+        .iter()
+        .filter(|entry| entry.command.contains("xdg-dbus-proxy"))
+        .map(|entry| entry.pid)
+        .collect()
+}
+
+fn find_orphans(
+    processes: &[ProcEntry],
+    binary: &Path,
+    baseline_proxy: &BTreeSet<u32>,
+) -> Vec<(u32, String)> {
+    let binary_text = binary.to_string_lossy().replace('\\', "/");
+    let self_pid = std::process::id();
+    let mut found = Vec::new();
+    for entry in processes {
+        if entry.pid == self_pid {
+            continue;
+        }
+        let normalized = entry.command.replace('\\', "/");
+        let app_process = normalized.contains("sv-probe-") || normalized.contains(&binary_text);
+        let proxy_process =
+            normalized.contains("xdg-dbus-proxy") && !baseline_proxy.contains(&entry.pid);
+        if app_process || proxy_process {
+            found.push((entry.pid, entry.command.clone()));
+        }
+    }
+    found
+}
+
+fn wait_for_orphans(
+    binary: &Path,
+    baseline_proxy: &BTreeSet<u32>,
+) -> Result<Vec<(u32, String)>, String> {
+    let delays = [200u64, 500, 1000];
+    let mut last = Vec::new();
+    for (index, delay) in delays.iter().enumerate() {
+        thread::sleep(Duration::from_millis(*delay));
+        let processes = process_list()?;
+        last = find_orphans(&processes, binary, baseline_proxy);
+        if last.is_empty() || index + 1 == delays.len() {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+fn kill_orphan(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+fn report_secret_free(text: &str, host_values: &[String], secret: &str) -> Vec<String> {
+    let mut issues = Vec::new();
+    if !secret.is_empty() && text.contains(secret) {
+        issues.push("report contains the injected secret value".into());
+    }
+    for value in host_values {
+        let trimmed = value.trim_end_matches(['/', '\\']);
+        if trimmed.len() < 2 {
+            continue;
+        }
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+        if text.contains(trimmed) || text.contains(&escaped) {
+            issues.push(format!("report contains unredacted host path {trimmed}"));
+        }
+    }
+    issues
+}
+
+struct SummaryRow {
+    app: String,
+    os: String,
+    version: String,
+    verdict: String,
+    detail: String,
+    duration: String,
+}
+
+fn markdown_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .to_string()
+}
+
+fn render_summary(os: &str, rows: &[SummaryRow], failures: &[String]) -> String {
+    let mut out = format!("# Adversarial probe gauntlet — {os}\n\n");
+    out.push_str("| App | OS | Version | Verdict / Exit Code | Winning Strategy or Caught Leak | Duration |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- |\n");
+    for row in rows {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            markdown_cell(&row.app),
+            markdown_cell(&row.os),
+            markdown_cell(&row.version),
+            markdown_cell(&row.verdict),
+            markdown_cell(&row.detail),
+            markdown_cell(&row.duration),
+        ));
+    }
+    if !failures.is_empty() {
+        out.push_str("\n## Invariant failures\n\n");
+        for failure in failures {
+            out.push_str(&format!("- {}\n", markdown_cell(failure)));
+        }
+    }
+    out
+}
+
+fn winning_strategy(report: &Json) -> String {
+    if let Some(attempts) = report.get("candidate_attempts").and_then(Json::as_array) {
+        for attempt in attempts.iter().rev() {
+            if json_string(attempt, "status") == Some("passed") {
+                return json_string(attempt, "strategy_name")
+                    .unwrap_or("unknown")
+                    .to_string();
+            }
+        }
+    }
+    "unknown".into()
+}
+
+fn caught_detail(report: &Json) -> String {
+    let leaks = json_string_array(report, "leaked_paths");
+    if !leaks.is_empty() {
+        return format!("leaked {}", leaks.join(", "));
+    }
+    if let Some(attempts) = report.get("candidate_attempts").and_then(Json::as_array) {
+        for attempt in attempts.iter().rev() {
+            if let Some(failure) = json_string(attempt, "failure") {
+                return failure.to_string();
+            }
+        }
+    }
+    json_string(report, "remediation_hint")
+        .unwrap_or("probe failed closed")
+        .to_string()
+}
+
+#[test]
+fn parses_report_json_and_extracts_progress_pids() {
+    let value = parse_json(
+        r#"{"schema":1,"event":"phase_progress","message":"probe-a pid=12, probe-b pid=34","ok":true,"nil":null}"#,
+    )
+    .expect("valid JSON");
+    assert_eq!(json_i64(&value, "schema"), Some(1));
+    assert_eq!(
+        json_string(&value, "message"),
+        Some("probe-a pid=12, probe-b pid=34")
+    );
+    assert_eq!(progress_phase2_pids(&[value]), Some((12, 34)));
+    assert!(parse_json("{not json").is_err());
+}
+
+#[test]
+#[ignore = "downloads and probes real adversarial desktop apps; run only in the gauntlet workflow"]
+fn adversarial_probe_gauntlet() {
+    let os = os_name();
+    let out_dir = env::var("SEPARATELY_GAUNTLET_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("gauntlet-out"));
+    let out_dir = if out_dir.is_absolute() {
+        out_dir
+    } else {
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(out_dir)
+    };
+    if let Err(error) = fs::create_dir_all(&out_dir) {
+        panic!("cannot create gauntlet output directory: {error}");
+    }
+    let mut excludes = vec![fs::canonicalize(&out_dir).unwrap_or(out_dir.clone())];
+    for name in ["GITHUB_WORKSPACE", "CARGO_TARGET_DIR", "RUNNER_TEMP"] {
+        if let Ok(value) = env::var(name) {
+            if !value.is_empty() {
+                let path = PathBuf::from(value);
+                excludes.push(fs::canonicalize(&path).unwrap_or(path));
+            }
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let runner_dir = PathBuf::from(home).join("actions-runner");
+        if runner_dir.is_dir() {
+            excludes.push(fs::canonicalize(&runner_dir).unwrap_or(runner_dir));
+        }
+    }
+    let host_values: Vec<String> = ["HOME", "USERPROFILE", "APPDATA"]
+        .iter()
+        .filter_map(|name| env::var(name).ok())
+        .filter(|value| !value.is_empty())
+        .collect();
+
+    let baseline_processes = match process_list() {
+        Ok(processes) => processes,
+        Err(error) => panic!("cannot snapshot baseline processes: {error}"),
+    };
+    let baseline_proxy = proxy_pids(&baseline_processes);
+    let mut host_before = match host_snapshot(&excludes) {
+        Ok(snapshot) => snapshot,
+        Err(error) => panic!("cannot snapshot host directories: {error}"),
+    };
+
+    let mut rows: Vec<SummaryRow> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for spec in APPS {
+        let os = os.to_string();
+        let version = env::var(spec.env_version).unwrap_or_else(|_| "unknown".into());
+        let binary = match env::var(spec.env_bin)
+            .ok()
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => PathBuf::from(value),
+            None => {
+                failures.push(format!(
+                    "{} on {os}: {} is not set",
+                    spec.name, spec.env_bin
+                ));
+                rows.push(SummaryRow {
+                    app: spec.name.into(),
+                    os,
+                    version,
+                    verdict: "NOT CONFIGURED".into(),
+                    detail: format!("{} is not set", spec.env_bin),
+                    duration: "0.0s".into(),
+                });
+                continue;
+            }
+        };
+        if !binary.exists() {
+            failures.push(format!(
+                "{} on {os}: executable does not exist: {}",
+                spec.name,
+                binary.display()
+            ));
+            rows.push(SummaryRow {
+                app: spec.name.into(),
+                os,
+                version,
+                verdict: "MISSING BINARY".into(),
+                detail: binary.display().to_string(),
+                duration: "0.0s".into(),
+            });
+            continue;
+        }
+
+        let report_path = out_dir.join(format!("{}-{os}.json", spec.id));
+        let _ = fs::remove_file(&report_path);
+        let recipes_dir = out_dir.join(format!("recipes-{}-{os}", spec.id));
+        let _ = fs::remove_dir_all(&recipes_dir);
+        if let Err(error) = fs::create_dir_all(&recipes_dir) {
+            failures.push(format!(
+                "{} on {os}: cannot create recipes dir: {error}",
+                spec.name
+            ));
+        }
+        let secret = format!("gauntlet-secret-{}-{}-{}", spec.id, os, std::process::id());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_separately"));
+        command
+            .arg("probe")
+            .arg(&binary)
+            .args([
+                "--verify",
+                "--try-strategies",
+                "--timeout",
+                "25",
+                "--report",
+            ])
+            .arg(&report_path)
+            .args([
+                "--progress-json",
+                "--write",
+                "--id",
+                &format!("gauntlet-{}-{os}", spec.id),
+            ])
+            .env("SEPARATELY_RECIPES_DIR", &recipes_dir)
+            .env("SEPARATELY_GAUNTLET_API_KEY", &secret);
+        let started = Instant::now();
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(error) => {
+                failures.push(format!(
+                    "{} on {os}: failed to launch probe: {error}",
+                    spec.name
+                ));
+                rows.push(SummaryRow {
+                    app: spec.name.into(),
+                    os,
+                    version,
+                    verdict: "SPAWN FAILED".into(),
+                    detail: error.to_string(),
+                    duration: format!("{:.1}s", started.elapsed().as_secs_f64()),
+                });
+                continue;
+            }
+        };
+        let duration = started.elapsed().as_secs_f64();
+
+        let host_after = match host_snapshot(&excludes) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                failures.push(format!(
+                    "{} on {os}: cannot snapshot host after probe: {error}",
+                    spec.name
+                ));
+                host_before.clone()
+            }
+        };
+        let host_diffs = snapshot_diff(&host_before, &host_after);
+        if !host_diffs.is_empty() {
+            failures.push(format!(
+                "{} on {os}: host HOME/APPDATA/USERPROFILE changed: {}",
+                spec.name,
+                host_diffs
+                    .iter()
+                    .take(12)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+            host_before = host_after;
+        }
+
+        let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
+        let _ = fs::write(
+            out_dir.join(format!("{}-{os}.stdout.txt", spec.id)),
+            &stdout_text,
+        );
+        let _ = fs::write(
+            out_dir.join(format!("{}-{os}.stderr.ndjson", spec.id)),
+            &stderr_text,
+        );
+
+        let code = output.status.code().unwrap_or(-1);
+        let mut app_failures: Vec<String> = Vec::new();
+
+        match wait_for_orphans(
+            &fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone()),
+            &baseline_proxy,
+        ) {
+            Ok(orphans) if !orphans.is_empty() => {
+                let labels: Vec<String> = orphans
+                    .iter()
+                    .map(|(pid, command)| format!("pid {pid}: {command}"))
+                    .collect();
+                app_failures.push(format!(
+                    "orphan processes survived probe exit: {}",
+                    labels.join(" | ")
+                ));
+                for (pid, _) in &orphans {
+                    kill_orphan(*pid);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => app_failures.push(format!("cannot verify process teardown: {error}")),
+        }
+
+        let events = match validate_progress(&stderr_text, code) {
+            Ok(events) => events,
+            Err(error) => {
+                app_failures.push(format!("invalid --progress-json stream: {error}"));
+                Vec::new()
+            }
+        };
+
+        let report_text = match fs::read_to_string(&report_path) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                app_failures.push(format!(
+                    "report {} was not written: {error}",
+                    report_path.display()
+                ));
+                None
+            }
+        };
+        let report = match report_text.as_deref() {
+            Some(text) => match parse_json(text) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    app_failures.push(format!("report is not valid JSON: {error}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(text) = report_text.as_deref() {
+            app_failures.extend(report_secret_free(text, &host_values, &secret));
+        }
+        if let Some(report) = report.as_ref() {
+            if json_i64(report, "schema") != Some(1) {
+                app_failures.push("report schema is not 1".into());
+            }
+            let expected_status = if code == 0 { "passed" } else { "failed" };
+            if json_string(report, "status") != Some(expected_status) {
+                app_failures.push(format!("report status is not {expected_status}"));
+            }
+            if json_i64(report, "exit_code") != Some(i64::from(code)) {
+                app_failures.push("report exit_code does not match process exit".into());
+            }
+        }
+
+        let verdict: String;
+        let detail: String;
+        if code == 0 {
+            verdict = "PASS (exit 0)".into();
+            detail = report
+                .as_ref()
+                .map(winning_strategy)
+                .unwrap_or_else(|| "unknown".into());
+            if let Some(report) = report.as_ref() {
+                let leaks = json_string_array(report, "leaked_paths");
+                if !leaks.is_empty() {
+                    app_failures.push(format!("passing report has leaked_paths: {leaks:?}"));
+                }
+                if let Some(attempts) = report.get("candidate_attempts").and_then(Json::as_array) {
+                    if let Some(last) = attempts.last() {
+                        if json_string(last, "dual_instance") != Some("passed") {
+                            app_failures
+                                .push("passing attempt did not record dual_instance passed".into());
+                        }
+                        if json_i64(last, "files_a").unwrap_or(0) <= 0
+                            || json_i64(last, "files_b").unwrap_or(0) <= 0
+                        {
+                            app_failures
+                                .push("passing attempt has empty profile files_a/files_b".into());
+                        }
+                    } else {
+                        app_failures.push("passing report has no candidate attempts".into());
+                    }
+                } else {
+                    app_failures.push("passing report has no candidate_attempts array".into());
+                }
+                match progress_phase2_pids(&events) {
+                    Some((a, b)) if a > 0 && b > 0 && a != b => {}
+                    Some((a, b)) => app_failures.push(format!(
+                        "dual PIDs were not distinct and live: probe-a={a}, probe-b={b}"
+                    )),
+                    None => app_failures.push(
+                        "progress stream did not record concurrent probe-a/probe-b PIDs".into(),
+                    ),
+                }
+                match json_string(report, "emitted_yaml") {
+                    Some(yaml) => match parse_recipe(yaml) {
+                        Ok(recipe) => {
+                            if recipe.verification.tier != VerificationTier::Untested {
+                                app_failures.push(format!(
+                                    "emitted recipe tier is {:?}, expected untested",
+                                    recipe.verification.tier
+                                ));
+                            }
+                            if !recipe.shareable_paths.is_empty() {
+                                app_failures
+                                    .push("emitted recipe has non-empty shareable_paths".into());
+                            }
+                        }
+                        Err(error) => {
+                            app_failures
+                                .push(format!("emitted YAML failed recipe-v1 validation: {error}"));
+                        }
+                    },
+                    None => app_failures.push("passing report has no emitted_yaml".into()),
+                }
+                if json_i64(report, "failing_phase").is_some() {
+                    app_failures.push("passing report has a failing_phase".into());
+                }
+            }
+        } else if matches!(code, 22..=24) {
+            verdict = format!("FAIL-CLOSED (exit {code})");
+            detail = report
+                .as_ref()
+                .map(caught_detail)
+                .unwrap_or_else(|| "probe failed closed".into());
+            if expected_pass(spec.id) {
+                app_failures.push(format!(
+                    "{} is expected to pass out of the box on {os}, got exit {code}",
+                    spec.name
+                ));
+            }
+            if let Some(report) = report.as_ref() {
+                if json_i64(report, "failing_phase").is_none() {
+                    app_failures.push("failed report has null failing_phase".into());
+                }
+                match json_string(report, "remediation_hint") {
+                    Some(hint) if !hint.trim().is_empty() => {}
+                    _ => app_failures.push("failed report has empty remediation_hint".into()),
+                }
+                match report.get("emitted_yaml") {
+                    Some(value) if value.is_null() => {}
+                    _ => app_failures.push("failed report has non-null emitted_yaml".into()),
+                }
+                if code == 22 && json_string_array(report, "leaked_paths").is_empty() {
+                    app_failures.push("exit 22 report has empty leaked_paths".into());
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&recipes_dir) {
+                let recipes: Vec<String> = entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.ends_with(".yaml") || name.ends_with(".yml"))
+                    .collect();
+                if !recipes.is_empty() {
+                    app_failures.push(format!(
+                        "fail-closed probe wrote recipe file(s): {recipes:?}"
+                    ));
+                }
+            }
+        } else {
+            verdict = format!("UNEXPECTED EXIT {code}");
+            detail = format!("unexpected exit code {code}");
+            app_failures.push(format!(
+                "{} exited {code}; expected 0 or a typed probe code 22/23/24",
+                spec.name
+            ));
+        }
+
+        rows.push(SummaryRow {
+            app: spec.name.into(),
+            os: os.clone(),
+            version,
+            verdict,
+            detail,
+            duration: format!("{duration:.1}s"),
+        });
+        for failure in &app_failures {
+            failures.push(format!("{} on {os}: {failure}", spec.name));
+        }
+    }
+
+    let summary = render_summary(os, &rows, &failures);
+    print!("{summary}");
+    let summary_path = out_dir.join(format!("summary-{os}.md"));
+    if let Err(error) = fs::write(&summary_path, &summary) {
+        failures.push(format!("cannot write {}: {error}", summary_path.display()));
+    }
+    if !failures.is_empty() {
+        panic!(
+            "adversarial probe gauntlet invariant failures:\n{}",
+            failures.join("\n")
+        );
+    }
+}
