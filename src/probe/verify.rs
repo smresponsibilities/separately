@@ -139,6 +139,10 @@ impl Session {
         cmd.env("XDG_CONFIG_HOME", decoy_home.join(".config"));
         cmd.env("XDG_DATA_HOME", decoy_home.join(".local").join("share"));
         cmd.env("XDG_CACHE_HOME", decoy_home.join(".cache"));
+        cmd.env("XDG_STATE_HOME", decoy_home.join(".local").join("state"));
+        cmd.env("TMPDIR", decoy_home.join("tmp"));
+        cmd.env("TEMP", decoy_home.join("tmp"));
+        cmd.env("TMP", decoy_home.join("tmp"));
         cmd.env("SEPARATELY_PROBE", "1");
         for (key, value) in &strategy.env {
             cmd.env(key, fill_profile(value, profile_dir));
@@ -202,13 +206,18 @@ impl Session {
         self.children.get(index).map(Child::id)
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn terminate_all(&mut self) -> usize {
         let mut orphans = 0;
         for child in &mut self.children {
             let pid = child.id();
+            let mut descendants = collect_descendants(pid);
             let exited = child.try_wait().ok().flatten().is_some();
             if !exited {
                 terminate_group(pid, false);
+                for &descendant in &descendants {
+                    signal_pid(descendant, 15);
+                }
                 let deadline = Instant::now() + Duration::from_millis(800);
                 let mut stopped = false;
                 while Instant::now() < deadline {
@@ -220,16 +229,107 @@ impl Session {
                 }
                 if !stopped {
                     terminate_group(pid, true);
+                    for &descendant in &descendants {
+                        signal_pid(descendant, 9);
+                    }
+                    let _ = child.kill();
                     let _ = child.wait();
                 }
             }
             if process_group_alive(pid) {
                 terminate_group(pid, true);
-                let deadline = Instant::now() + Duration::from_millis(500);
-                while Instant::now() < deadline && process_group_alive(pid) {
-                    std::thread::sleep(Duration::from_millis(20));
+            }
+            for &descendant in &descendants {
+                if pid_alive(descendant) {
+                    signal_pid(descendant, 9);
                 }
-                if process_group_alive(pid) {
+            }
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            while Instant::now() < deadline {
+                let group_alive = process_group_alive(pid);
+                let alive: Vec<u32> = descendants
+                    .iter()
+                    .copied()
+                    .filter(|&descendant| pid_alive(descendant))
+                    .collect();
+                if !group_alive && alive.is_empty() {
+                    break;
+                }
+                if group_alive {
+                    terminate_group(pid, true);
+                }
+                for descendant in alive {
+                    signal_pid(descendant, 9);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let current = collect_descendants(pid);
+            for &descendant in &current {
+                if !descendants.contains(&descendant) {
+                    if pid_alive(descendant) {
+                        signal_pid(descendant, 9);
+                    }
+                    descendants.push(descendant);
+                }
+            }
+            descendants.sort_unstable();
+            descendants.dedup();
+            let group_alive = process_group_alive(pid);
+            let descendants_alive = descendants
+                .iter()
+                .filter(|&&descendant| pid_alive(descendant))
+                .count();
+            if group_alive || descendants_alive > 0 {
+                orphans += 1;
+            }
+        }
+        orphans
+    }
+
+    #[cfg(target_os = "windows")]
+    fn terminate_all(&mut self) -> usize {
+        let mut orphans = 0;
+        let Session {
+            children, jobs, job_ok, ..
+        } = self;
+        for (index, child) in children.iter_mut().enumerate() {
+            let pid = child.id();
+            let job = jobs.get(index).and_then(|job| job.as_ref());
+            let contained = job_ok.get(index).copied().unwrap_or(false) && job.is_some();
+            let mut exited = child.try_wait().ok().flatten().is_some();
+            if let Some(job) = job {
+                job.terminate();
+            }
+            if !contained {
+                terminate_group(pid, true);
+            }
+            if !exited {
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    if child.try_wait().ok().flatten().is_some() {
+                        exited = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                if !exited {
+                    terminate_group(pid, true);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            if let Some(job) = job.filter(|_| contained) {
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                let mut remaining = job.pids();
+                while Instant::now() < deadline && !remaining.is_empty() {
+                    job.terminate();
+                    for remaining_pid in &remaining {
+                        terminate_group(*remaining_pid, true);
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                    remaining = job.pids();
+                }
+                if !remaining.is_empty() {
                     orphans += 1;
                 }
             }
@@ -262,12 +362,109 @@ fn signal_process_group(pid: u32, signal: i32) {
 }
 
 #[cfg(unix)]
+fn signal_pid(pid: u32, signal: i32) {
+    unsafe {
+        kill(pid as i32, signal);
+    }
+}
+
+#[cfg(unix)]
 fn process_group_alive(pid: u32) -> bool {
     unsafe { kill(-(pid as i32), 0) == 0 }
 }
 
-#[cfg(not(unix))]
-fn process_group_alive(_pid: u32) -> bool {
+#[cfg(target_os = "linux")]
+fn collect_descendants(root: u32) -> Vec<u32> {
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((_, rest)) = stat.rsplit_once(") ") else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let Some(_state) = fields.next() else {
+                continue;
+            };
+            let Some(ppid) = fields.next().and_then(|value| value.parse::<u32>().ok()) else {
+                continue;
+            };
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    descendants_from(root, &children)
+}
+
+#[cfg(target_os = "macos")]
+fn collect_descendants(root: u32) -> Vec<u32> {
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    if let Ok(output) = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid="])
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut fields = line.split_whitespace();
+            let Some(pid) = fields
+                .next()
+                .and_then(|value| value.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(ppid) = fields
+                .next()
+                .and_then(|value| value.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    descendants_from(root, &children)
+}
+
+#[cfg(unix)]
+fn descendants_from(root: u32, children: &BTreeMap<u32, Vec<u32>>) -> Vec<u32> {
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(root);
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                if seen.insert(kid) {
+                    out.push(kid);
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn pid_alive(pid: u32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    let state = rest.split_whitespace().next().and_then(|s| s.chars().next());
+    !matches!(state, Some('Z' | 'X' | 'x'))
+}
+
+#[cfg(target_os = "macos")]
+fn pid_alive(pid: u32) -> bool {
+    unsafe { kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn pid_alive(_pid: u32) -> bool {
     false
 }
 
@@ -324,7 +521,18 @@ fn prepare_workspace(
     fs::create_dir_all(decoy)?;
     fs::create_dir_all(profile_a)?;
     fs::create_dir_all(profile_b)?;
-    fs::create_dir_all(decoy.join(".ssh"))?;
+    for dir in [
+        decoy.join(".ssh"),
+        decoy.join(".config"),
+        decoy.join(".local").join("share"),
+        decoy.join(".local").join("state"),
+        decoy.join(".cache"),
+        decoy.join("tmp"),
+        decoy.join("AppData").join("Roaming"),
+        decoy.join("AppData").join("Local"),
+    ] {
+        fs::create_dir_all(dir)?;
+    }
     fs::write(
         decoy.join(".ssh").join("probe_sentinel"),
         b"probe-sentinel\n",

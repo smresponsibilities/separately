@@ -892,15 +892,25 @@ fn os_env_map() -> BTreeMap<String, String> {
         "windows" => {
             map.insert("APPDATA".into(), "{profile_dir}/appdata".into());
             map.insert("LOCALAPPDATA".into(), "{profile_dir}/localappdata".into());
+            map.insert("TEMP".into(), "{profile_dir}/temp".into());
+            map.insert("TMP".into(), "{profile_dir}/temp".into());
+            map.insert("TMPDIR".into(), "{profile_dir}/temp".into());
         }
         "macos" => {
             map.insert("HOME".into(), "{profile_dir}/home".into());
+            map.insert("TMPDIR".into(), "{profile_dir}/tmp".into());
+            map.insert("TMP".into(), "{profile_dir}/tmp".into());
+            map.insert("TEMP".into(), "{profile_dir}/tmp".into());
         }
         _ => {
             map.insert("HOME".into(), "{profile_dir}/home".into());
             map.insert("XDG_CONFIG_HOME".into(), "{profile_dir}/config".into());
             map.insert("XDG_DATA_HOME".into(), "{profile_dir}/share".into());
             map.insert("XDG_CACHE_HOME".into(), "{profile_dir}/cache".into());
+            map.insert("XDG_STATE_HOME".into(), "{profile_dir}/state".into());
+            map.insert("TMPDIR".into(), "{profile_dir}/tmp".into());
+            map.insert("TMP".into(), "{profile_dir}/tmp".into());
+            map.insert("TEMP".into(), "{profile_dir}/tmp".into());
         }
     }
     map
@@ -1246,7 +1256,8 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
                     schemes.insert(scheme);
                 }
             }
-            let is_vscode = proto.is_some() || text.contains("\"dataFolderName\"");
+            let is_vscode = text.contains("\"dataFolderName\"")
+                || text.contains("\"product.json\"");
             framework = Some((
                 if is_vscode {
                     Framework::VscodeFork
@@ -1317,7 +1328,8 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
         if let Some(omni) = find_marker_name(&target.root_dirs, "omni.ja") {
             matched.insert(omni);
             let lib = find_marker_name(&target.root_dirs, "xul.dll")
-                .or_else(|| find_marker_name(&target.root_dirs, "libxul.so"));
+                .or_else(|| find_marker_name(&target.root_dirs, "libxul.so"))
+                .or_else(|| find_marker_name(&target.root_dirs, "libxul.dylib"));
             if let Some(lib) = lib {
                 matched.insert(lib);
                 framework = Some((Framework::Gecko, Confidence::High));

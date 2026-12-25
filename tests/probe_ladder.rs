@@ -116,6 +116,70 @@ fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
 }
 
 #[test]
+fn ladder_escalates_past_exit_24_unknown_flag_to_tier_three() {
+    let ws = Workspace::new("unknown-flag");
+    let canary = common::canary_app();
+    let mut probe_cmd = ws.cmd();
+    probe_cmd
+        .arg("probe")
+        .arg(&canary)
+        .args([
+            "--verify",
+            "--try-strategies",
+            "--id",
+            "rejected-flag-app",
+            "--write",
+        ])
+        .env("CANARY_REJECT_USER_DATA_DIR", "1");
+    let probe = probe_cmd.output().unwrap();
+    assert_ok(&probe, "probe ladder with rejected user-data flag");
+    let stderr = String::from_utf8_lossy(&probe.stderr);
+    assert!(stderr.contains("candidate 1/3"), "{stderr}");
+    assert!(stderr.contains("FAIL (exit 24"), "{stderr}");
+    assert!(stderr.contains("candidate 2/3"), "{stderr}");
+    assert!(stderr.contains("FAIL (exit 24"), "{stderr}");
+    assert!(stderr.contains("candidate 3/3"), "{stderr}");
+    assert!(stderr.contains("PASS (0 leaks"), "{stderr}");
+    let yaml = fs::read_to_string(ws.recipe_path("rejected-flag-app")).unwrap();
+    let recipe = parse_recipe(&yaml).expect("tier 3 recipe is valid");
+    assert_eq!(recipe.verification.tier, VerificationTier::Untested);
+    assert!(recipe.shareable_paths.is_empty());
+}
+
+#[test]
+fn all_candidates_failing_writes_no_recipe_file() {
+    let ws = Workspace::new("fail-closed");
+    let canary = common::canary_app();
+    let mut probe_cmd = ws.cmd();
+    probe_cmd
+        .arg("probe")
+        .arg(&canary)
+        .args([
+            "--verify",
+            "--try-strategies",
+            "--timeout",
+            "2",
+            "--id",
+            "never-written",
+            "--write",
+        ])
+        .env("CANARY_NO_WRITE", "1");
+    let probe = probe_cmd.output().unwrap();
+    assert_eq!(
+        probe.status.code(),
+        Some(24),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&probe.stderr);
+    assert!(stderr.contains("candidate 3/3"), "{stderr}");
+    assert!(
+        !ws.recipe_path("never-written").exists(),
+        "recipe file was written despite all candidates failing"
+    );
+}
+
+#[test]
 fn probe_dry_run_prints_valid_yaml_without_writing() {
     let ws = Workspace::new("dryrun");
     let canary = common::canary_app();
