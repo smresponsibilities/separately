@@ -1365,10 +1365,8 @@ fn official_vscode_probe_verify_passes_without_leaks() {
     let report_path = std::env::var_os("SEPARATELY_E2E_PROBE_REPORT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("probe-vscode.json"));
-    if let Some(parent) = report_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).expect("create probe report directory");
-        }
+    if let Some(parent) = report_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).expect("create probe report directory");
     }
     let base = TempTree::new();
     let xdg = base.path().join("xdg");

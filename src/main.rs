@@ -329,63 +329,53 @@ fn main() {
                 }
                 let mut yaml: Option<String> = None;
                 let mut recipe_id: Option<String> = None;
-                if failure.is_none() {
-                    match winning.clone() {
-                        Some(strategy) => {
-                            let id = match value(&args, "--id") {
-                                Some(id) => id,
-                                None => derive_recipe_id(&fingerprint.resolved_binary),
+                let winning_now = if failure.is_none() {
+                    winning.clone()
+                } else {
+                    None
+                };
+                if let Some(strategy) = winning_now {
+                    let id = match value(&args, "--id") {
+                        Some(id) => id,
+                        None => derive_recipe_id(&fingerprint.resolved_binary),
+                    };
+                    let last = attempts.last();
+                    let stamp = last.map(|attempt| attempt.window_stamp).unwrap_or(false)
+                        || strategy.window_stamp;
+                    let warnings = last
+                        .map(|attempt| attempt.warnings.clone())
+                        .unwrap_or_default();
+                    match render_recipe_verified(&fingerprint, &strategy, &id, stamp, &warnings) {
+                        Ok(rendered) => {
+                            let target_path = match &write {
+                                Some(Some(path)) => Some(PathBuf::from(path)),
+                                Some(None) => Some(local_recipes_dir().join(format!("{id}.yaml"))),
+                                None => None,
                             };
-                            let last = attempts.last();
-                            let stamp = last.map(|attempt| attempt.window_stamp).unwrap_or(false)
-                                || strategy.window_stamp;
-                            let warnings = last
-                                .map(|attempt| attempt.warnings.clone())
-                                .unwrap_or_default();
-                            match render_recipe_verified(
-                                &fingerprint,
-                                &strategy,
-                                &id,
-                                stamp,
-                                &warnings,
-                            ) {
-                                Ok(rendered) => {
-                                    let target_path = match &write {
-                                        Some(Some(path)) => Some(PathBuf::from(path)),
-                                        Some(None) => {
-                                            Some(local_recipes_dir().join(format!("{id}.yaml")))
-                                        }
-                                        None => None,
-                                    };
-                                    let mut write_ok = true;
-                                    match target_path {
-                                        Some(path) => {
-                                            match write_recipe_atomic(&path, &rendered) {
-                                                Ok(()) => println!(
-                                                    "wrote draft recipe -> {} (schema v1 valid, tier: untested)",
-                                                    path.display()
-                                                ),
-                                                Err(f) => {
-                                                    exit_code = f.code();
-                                                    failure = Some(f);
-                                                    write_ok = false;
-                                                }
-                                            }
-                                        }
-                                        None => print!("{rendered}"),
+                            let mut write_ok = true;
+                            match target_path {
+                                Some(path) => match write_recipe_atomic(&path, &rendered) {
+                                    Ok(()) => println!(
+                                        "wrote draft recipe -> {} (schema v1 valid, tier: untested)",
+                                        path.display()
+                                    ),
+                                    Err(f) => {
+                                        exit_code = f.code();
+                                        failure = Some(f);
+                                        write_ok = false;
                                     }
-                                    if write_ok {
-                                        yaml = Some(rendered);
-                                        recipe_id = Some(id);
-                                    }
-                                }
-                                Err(f) => {
-                                    exit_code = f.code();
-                                    failure = Some(f);
-                                }
+                                },
+                                None => print!("{rendered}"),
+                            }
+                            if write_ok {
+                                yaml = Some(rendered);
+                                recipe_id = Some(id);
                             }
                         }
-                        None => {}
+                        Err(f) => {
+                            exit_code = f.code();
+                            failure = Some(f);
+                        }
                     }
                 }
                 if let Some(path) = report_path.as_ref() {
@@ -397,11 +387,13 @@ fn main() {
                         emitted_yaml: yaml.as_deref(),
                         recipe_id: recipe_id.as_deref(),
                     });
-                    if let Err(f) = write_report_atomic(path, &report) {
-                        if failure.is_none() {
+                    match write_report_atomic(path, &report) {
+                        Ok(()) => {}
+                        Err(f) if failure.is_none() => {
                             exit_code = f.code();
                             failure = Some(f);
                         }
+                        Err(_) => {}
                     }
                 }
                 let final_failure = failure;
