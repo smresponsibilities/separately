@@ -1,6 +1,4 @@
-use super::fingerprint::{
-    file_contains_any, plist_array_strings_after_key, plist_string_after_key,
-};
+use super::fingerprint::{file_contains_any, plist_string_after_key};
 use crate::Failure;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,7 +69,7 @@ pub fn parse_bundle_identifier(plist: &str) -> Option<String> {
 
 #[cfg(test)]
 pub fn parse_bundle_schemes(plist: &str) -> Vec<String> {
-    plist_array_strings_after_key(plist, "CFBundleURLSchemes")
+    super::fingerprint::plist_array_strings_after_key(plist, "CFBundleURLSchemes")
 }
 
 fn metadata_fingerprint(path: &Path) -> Option<(u64, u128)> {
