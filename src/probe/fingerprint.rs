@@ -705,6 +705,43 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
         .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
+fn find_named_recursive(root: &Path, name: &str, max_depth: usize) -> Option<PathBuf> {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        let mut subdirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_file() {
+                files.push(path);
+            } else if kind.is_dir() && depth < max_depth {
+                subdirs.push(path);
+            }
+        }
+        files.sort();
+        for path in files {
+            if path
+                .file_name()
+                .and_then(|file_name| file_name.to_str())
+                .is_some_and(|file_name| file_name.eq_ignore_ascii_case(name))
+            {
+                return Some(path);
+            }
+        }
+        subdirs.sort();
+        for subdir in subdirs.into_iter().rev() {
+            stack.push((subdir, depth + 1));
+        }
+    }
+    None
+}
+
 fn find_product_json(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     let rels = [
         "resources/app/product.json",
@@ -720,6 +757,12 @@ fn find_product_json(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
                 let text = read_limited_text(&path, 1024 * 1024);
                 return Some((path, text));
             }
+        }
+    }
+    for root in root_dirs {
+        if let Some(path) = find_named_recursive(root, "product.json", 4) {
+            let text = read_limited_text(&path, 1024 * 1024);
+            return Some((path, text));
         }
     }
     None
@@ -738,6 +781,14 @@ fn find_asar(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
         for rel in rels.iter() {
             let path = join_rel(root, rel);
             if path.is_file() {
+                let text = read_limited_text(&path, 2 * 1024 * 1024);
+                return Some((path, text));
+            }
+        }
+    }
+    for root in root_dirs {
+        for name in ["app.asar", "electron.asar"] {
+            if let Some(path) = find_named_recursive(root, name, 4) {
                 let text = read_limited_text(&path, 2 * 1024 * 1024);
                 return Some((path, text));
             }

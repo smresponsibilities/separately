@@ -137,6 +137,10 @@ jobs:
           cargo build --locked --release --bin separately
           bin=target/release/separately
           if [ "$RUNNER_OS" = "Windows" ]; then bin="${bin}.exe"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            dir="$(dirname "$SEPARATELY_E2E_VSCODE_BIN")"
+            find "$dir" -maxdepth 4 -name 'product.json' -print || true
+          fi
           "$bin" probe "$SEPARATELY_E2E_VSCODE_BIN" --json > probe-vscode.json
           cat probe-vscode.json
           grep -Fq '"framework":"vscode_fork"' probe-vscode.json
