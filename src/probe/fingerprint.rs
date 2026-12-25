@@ -319,7 +319,7 @@ fn read_prefix(path: &Path, limit: usize) -> Vec<u8> {
     buf
 }
 
-fn file_contains_any(path: &Path, needles: &[&[u8]]) -> Option<Vec<u8>> {
+pub(super) fn file_contains_any(path: &Path, needles: &[&[u8]]) -> Option<Vec<u8>> {
     use std::io::Read;
     let Ok(mut file) = fs::File::open(path) else {
         return None;
@@ -608,7 +608,7 @@ fn xml_unescape(text: &str) -> String {
         .replace("&apos;", "'")
 }
 
-fn plist_string_after_key(text: &str, key: &str) -> Option<String> {
+pub(super) fn plist_string_after_key(text: &str, key: &str) -> Option<String> {
     let tag = format!("<key>{key}</key>");
     let start = text.find(&tag)? + tag.len();
     let rest = &text[start..];
@@ -617,7 +617,7 @@ fn plist_string_after_key(text: &str, key: &str) -> Option<String> {
     Some(xml_unescape(rest[open..close].trim()))
 }
 
-fn plist_array_strings_after_key(text: &str, key: &str) -> Vec<String> {
+pub(super) fn plist_array_strings_after_key(text: &str, key: &str) -> Vec<String> {
     let tag = format!("<key>{key}</key>");
     let Some(pos) = text.find(&tag) else {
         return vec![];
@@ -928,7 +928,8 @@ fn apply_flags(strategies: &mut [CandidateStrategy], flags: &BTreeSet<String>) {
         }
         if flags.contains("app_sandbox") {
             strategy.caveats.push(
-                "app_sandbox: cfprefsd/container isolation bypass risk; requires --verify".into(),
+                "app_sandbox_warning: cfprefsd/container isolation bypass risk; requires --verify"
+                    .into(),
             );
         }
     }

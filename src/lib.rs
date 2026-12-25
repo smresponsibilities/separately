@@ -17,9 +17,11 @@ pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, D
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
 pub use probe::{
-    derive_recipe_id, probe_path, render_recipe, run_ladder, verify_candidate, write_recipe_atomic,
-    CandidateStrategy, Confidence, Framework, LadderResult, LeakEntry, ProbeFingerprint,
-    VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS, STABILIZATION_MILLIS,
+    derive_recipe_id, doctor_probe_env, probe_path, probe_preflight, render_recipe,
+    render_recipe_verified, render_report, run_ladder, verify_candidate, write_recipe_atomic,
+    write_report_atomic, CandidateStrategy, Confidence, Framework, LadderResult, LeakEntry,
+    ProbeFingerprint, ProgressStream, ReportData, VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS,
+    STABILIZATION_MILLIS,
 };
 pub use recipes::{local_recipes_dir, recipe_listings, RecipeListing};
 pub use tray::{
@@ -2066,6 +2068,13 @@ pub fn doctor(base: &Path) -> Report {
     } else {
         0
     };
+    Report { lines, code }
+}
+
+pub fn probe_env_doctor() -> Report {
+    let mut lines = vec![];
+    let missing = probe::doctor_probe_env(&mut lines);
+    let code = if missing { 11 } else { 0 };
     Report { lines, code }
 }
 

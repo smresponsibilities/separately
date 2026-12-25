@@ -33,6 +33,9 @@ separately run cursor work --dry-run
 separately run cursor work
 separately run cursor work --sandbox   # Linux, requires bubblewrap
 separately link cursor work --share extensions
+separately probe /path/to/app --verify --try-strategies --write
+separately list-recipes
+separately doctor --probe-env
 separately remove cursor work --purge
 separately tray
 ```
@@ -62,6 +65,14 @@ supplies your normal `HOME`, XDG paths, and any `SEPARATELY_HOME` override.
 ## Recipe format (schema v1)
 
 See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`), required `verification` metadata, executable candidates per OS, `args` template with `{profile_dir}`, `env` overrides, shareable config paths, and caveats. Verification tiers are `untested` (no evidence), `ci_canary` (canary integration passed in CI), `ci_real_app` (real-app E2E passed in CI), and `physical_verified` (physical-machine checklist passed with evidence); CI never promotes to `physical_verified`. `verified_os` lists evidence OSes and `last_verified` is `YYYY-MM` (both empty/null for `untested`). Unsupported recipes must give a `reason` and are refused.
+
+`separately probe` fingerprints an executable or `.app` bundle read-only, can
+verify candidate isolation strategies in a sterile decoy home, and writes a
+schema-v1 draft recipe for unlisted apps (`verification.tier: untested`,
+`shareable_paths: []`). Draft recipes load from
+`<config_dir>/separately/recipes/*.yaml` (override `SEPARATELY_RECIPES_DIR`)
+alongside the bundled recipes. See [docs/probing-new-apps.md](docs/probing-new-apps.md)
+for exit codes, report/progress output, and the community recipe PR flow.
 
 ## Plan
 

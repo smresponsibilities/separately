@@ -24,8 +24,9 @@ Every failure maps to one code and one remediation line on stderr. Success print
 Codes are part of the public interface: scripts and the tray branch on them, so they are never renumbered. New classes take new codes. `2` is reserved for CLI usage errors.
 
 Codes `22`, `23`, and `24` are the probe-verification classes defined by
-`separately probe` in [docs/roadmap-v0.4.md](roadmap-v0.4.md). They are reserved
-now so scripts can rely on them once the probe ladder lands.
+`separately probe --verify` in [docs/roadmap-v0.4.md](roadmap-v0.4.md) and
+[docs/probing-new-apps.md](probing-new-apps.md). They are stable parts of the
+CLI contract.
 
 Sketch of the shape that makes this enforceable instead of aspirational:
 

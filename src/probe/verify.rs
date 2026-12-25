@@ -40,6 +40,10 @@ pub struct VerifyAttempt {
     pub files_b: usize,
     pub probe_a_pid: Option<u32>,
     pub probe_b_pid: Option<u32>,
+    pub os_checks: BTreeMap<String, String>,
+    pub warnings: Vec<String>,
+    pub window_stamp: bool,
+    pub failing_phase: Option<u8>,
 }
 
 struct AttemptState<'a> {
@@ -49,6 +53,10 @@ struct AttemptState<'a> {
     files_b: usize,
     probe_a_pid: Option<u32>,
     probe_b_pid: Option<u32>,
+    os_checks: BTreeMap<String, String>,
+    warnings: Vec<String>,
+    window_stamp: bool,
+    failing_phase: Option<u8>,
 }
 
 impl AttemptState<'_> {
@@ -72,6 +80,10 @@ impl AttemptState<'_> {
             files_b: self.files_b,
             probe_a_pid: self.probe_a_pid,
             probe_b_pid: self.probe_b_pid,
+            os_checks: self.os_checks,
+            warnings: self.warnings,
+            window_stamp: self.window_stamp,
+            failing_phase: self.failing_phase,
         }
     }
 
@@ -89,6 +101,10 @@ impl AttemptState<'_> {
             files_b: self.files_b,
             probe_a_pid: self.probe_a_pid,
             probe_b_pid: self.probe_b_pid,
+            os_checks: self.os_checks,
+            warnings: self.warnings,
+            window_stamp: self.window_stamp,
+            failing_phase: None,
         }
     }
 }
@@ -97,6 +113,10 @@ struct Session {
     root: PathBuf,
     keep: bool,
     children: Vec<Child>,
+    #[cfg(target_os = "windows")]
+    jobs: Vec<Option<super::os_windows::ProbeJob>>,
+    #[cfg(target_os = "windows")]
+    job_ok: Vec<bool>,
 }
 
 impl Session {
@@ -144,8 +164,33 @@ impl Session {
         let child = cmd.spawn().map_err(|e| Failure::ProbeInconclusive {
             reason: format!("cannot launch {}: {e}", binary.display()),
         })?;
+        let pid = child.id();
         self.children.push(child);
+        #[cfg(target_os = "windows")]
+        {
+            let job = super::os_windows::ProbeJob::new();
+            let contained = match &job {
+                Some(job) => job.assign(pid) && job.contains(pid),
+                None => false,
+            };
+            self.jobs.push(job);
+            self.job_ok.push(contained);
+        }
         Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn job_ok(&self, index: usize) -> bool {
+        self.job_ok.get(index).copied().unwrap_or(false)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn job_pids(&self, index: usize) -> Vec<u32> {
+        self.jobs
+            .get(index)
+            .and_then(|job| job.as_ref())
+            .map(super::os_windows::ProbeJob::pids)
+            .unwrap_or_default()
     }
 
     fn poll(&mut self, index: usize) -> Option<ExitStatus> {
@@ -405,7 +450,16 @@ pub fn verify_candidate(
         files_b: 0,
         probe_a_pid: None,
         probe_b_pid: None,
+        os_checks: BTreeMap::new(),
+        warnings: Vec::new(),
+        window_stamp: false,
+        failing_phase: Some(1),
     };
+    if let Err(f) = super::probe_preflight() {
+        state.failing_phase = None;
+        let code = f.code();
+        return state.fail(f, vec![], "failed", code);
+    }
     let timeout_secs = timeout_secs.max(1);
     let timeout = Duration::from_secs(timeout_secs);
     let root = match make_workdir() {
@@ -416,6 +470,10 @@ pub fn verify_candidate(
         root: root.clone(),
         keep: keep_workdir,
         children: vec![],
+        #[cfg(target_os = "windows")]
+        jobs: vec![],
+        #[cfg(target_os = "windows")]
+        job_ok: vec![],
     };
     let decoy = root.join("decoy_home");
     let profile_a = root.join("profile-a");
@@ -429,11 +487,59 @@ pub fn verify_candidate(
             return state.fail(f, vec![], "failed", 24);
         }
     };
+    #[cfg(target_os = "windows")]
+    let registry_before = super::os_windows::registry_subkeys();
+    #[cfg(target_os = "linux")]
+    let mut linux_sentinel_leak: Option<LeakEntry> = {
+        let sentinel = super::os_linux::bwrap_sentinel(&decoy);
+        state
+            .os_checks
+            .insert("linux_bwrap_sentinel".into(), sentinel.status);
+        if let Some(warning) = sentinel.warning {
+            state.warnings.push(warning);
+        }
+        if sentinel.readable {
+            let size = fs::metadata(decoy.join(".ssh").join("probe_sentinel"))
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            Some(LeakEntry {
+                rel_path: ".ssh/probe_sentinel".into(),
+                size,
+            })
+        } else {
+            None
+        }
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(warning) = super::os_linux::keyring_warning_from_env() {
+        state.warnings.push(warning);
+    }
+    #[cfg(target_os = "macos")]
+    let mac_probe = super::os_macos::begin(binary);
+    #[cfg(target_os = "macos")]
+    state.warnings.extend(mac_probe.warnings.iter().cloned());
+    #[cfg(target_os = "windows")]
+    let mut window_probe: Option<bool> = None;
+    #[cfg(target_os = "windows")]
+    let mut window_poll_at: Option<Instant> = None;
     if let Err(f) = session.spawn(binary, strategy, &profile_a, &decoy, "probe-a") {
         return state.fail(f, vec![], "failed", 24);
     }
     let pid_a = session.pid(0).unwrap_or(0);
     state.probe_a_pid = Some(pid_a);
+    #[cfg(target_os = "windows")]
+    {
+        let contained = session.job_ok(0);
+        state.os_checks.insert(
+            "windows_job_containment".into(),
+            if contained { "pass" } else { "fail" }.into(),
+        );
+        if !contained {
+            state
+                .warnings
+                .push("job_object_escape: probe-a is not contained in its Job Object".into());
+        }
+    }
     let bootstrap_start = Instant::now();
     let mut bootstrapped = false;
     let mut a_exit: Option<ExitStatus> = None;
@@ -453,6 +559,22 @@ pub fn verify_candidate(
         }
         if bootstrap_start.elapsed() >= timeout {
             break;
+        }
+        #[cfg(target_os = "windows")]
+        if window_probe.is_none()
+            && window_poll_at
+                .map(|time| time.elapsed() >= Duration::from_millis(100))
+                .unwrap_or(true)
+        {
+            window_poll_at = Some(Instant::now());
+            let mut pids = session.job_pids(0);
+            if pids.is_empty() {
+                pids.push(pid_a);
+            }
+            if let Some(stampable) = super::os_windows::find_stampable_window(&pids) {
+                window_probe = Some(stampable);
+                state.window_stamp = stampable;
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -482,6 +604,7 @@ pub fn verify_candidate(
         "[probe] phase 1/4: bootstrap probe-a (pid={pid_a}, {files_a_boot} files written in {:.1}s)",
         bootstrap_start.elapsed().as_secs_f64()
     ));
+    state.failing_phase = Some(2);
     if session.poll(0).is_some() {
         let f = Failure::ProbeInconclusive {
             reason: "probe-a exited before the dual-instance check".into(),
@@ -525,6 +648,24 @@ pub fn verify_candidate(
         if stabilize_start.elapsed() >= Duration::from_millis(STABILIZATION_MILLIS) {
             break;
         }
+        #[cfg(target_os = "windows")]
+        if window_probe.is_none()
+            && window_poll_at
+                .map(|time| time.elapsed() >= Duration::from_millis(100))
+                .unwrap_or(true)
+        {
+            window_poll_at = Some(Instant::now());
+            let mut pids = session.job_pids(0);
+            pids.extend(session.job_pids(1));
+            if pids.is_empty() {
+                pids.push(pid_a);
+                pids.push(pid_b);
+            }
+            if let Some(stampable) = super::os_windows::find_stampable_window(&pids) {
+                window_probe = Some(stampable);
+                state.window_stamp = stampable;
+            }
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
     if let Some((code, ms)) = collapse {
@@ -557,6 +698,27 @@ pub fn verify_candidate(
     progress(&format!(
         "[probe] phase 2/4: dual-instance check (probe-a pid={pid_a}, probe-b pid={pid_b}, alive {alive_secs:.1}s)"
     ));
+    #[cfg(target_os = "windows")]
+    {
+        let status = match window_probe {
+            Some(true) => "pass",
+            Some(false) => "fail",
+            None => "skipped",
+        };
+        state
+            .os_checks
+            .insert("windows_hwnd_aumid".into(), status.into());
+        if let Some(true) = window_probe {
+            state.window_stamp = true;
+        }
+        if let Some(false) = window_probe {
+            state.warnings.push(
+                "hwnd_aumid_stamp_failed: SHGetPropertyStoreForWindow could not stamp the probe window"
+                    .into(),
+            );
+        }
+    }
+    state.failing_phase = Some(3);
     let orphans = session.terminate_all();
     progress(&format!(
         "[probe] phase 3/4: teardown ({orphans} orphan processes)"
@@ -567,8 +729,45 @@ pub fn verify_candidate(
         };
         return state.fail(f, vec![], "failed", 24);
     }
+    #[cfg(target_os = "windows")]
+    {
+        let after_keys = super::os_windows::registry_subkeys();
+        let new_keys: Vec<String> = after_keys.difference(&registry_before).cloned().collect();
+        state.os_checks.insert(
+            "windows_registry_diff".into(),
+            if new_keys.is_empty() {
+                "pass"
+            } else {
+                "warn"
+            }
+            .into(),
+        );
+        for key in new_keys {
+            state.warnings.push(format!(
+                "registry_state_warning: HKCU\\Software\\{key} appeared during probe-a"
+            ));
+        }
+    }
+    state.failing_phase = Some(4);
     let after = snapshot_tree(&decoy);
-    let leaks = diff_snapshots(&baseline, &after);
+    let mut leaks = diff_snapshots(&baseline, &after);
+    #[cfg(target_os = "linux")]
+    if let Some(entry) = linux_sentinel_leak.take() {
+        if !leaks.iter().any(|leak| leak.rel_path == entry.rel_path) {
+            leaks.push(entry);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let outcome = mac_probe.finish();
+        state
+            .os_checks
+            .insert("macos_cfprefsd_check".into(), outcome.status);
+        if let Some((rel_path, size)) = outcome.leak {
+            leaks.push(LeakEntry { rel_path, size });
+        }
+    }
+    leaks.sort();
     progress(&format!(
         "[probe] phase 4/4: decoy_home diff ({} leaked paths)",
         leaks.len()
