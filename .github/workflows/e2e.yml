@@ -138,6 +138,7 @@ jobs:
           bin=target/release/separately
           if [ "$RUNNER_OS" = "Windows" ]; then bin="${bin}.exe"; fi
           "$bin" probe "$SEPARATELY_E2E_VSCODE_BIN" --json > probe-vscode.json
+          cat probe-vscode.json
           grep -Fq '"framework":"vscode_fork"' probe-vscode.json
           grep -Fq '"detected_oauth_schemes":["vscode"]' probe-vscode.json
           grep -Fq '"--user-data-dir={profile_dir}"' probe-vscode.json

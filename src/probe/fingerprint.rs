@@ -700,6 +700,11 @@ fn read_limited_text(path: &Path, limit: usize) -> String {
     String::from_utf8_lossy(&read_prefix(path, limit)).into_owned()
 }
 
+fn join_rel(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
 fn find_product_json(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     let rels = [
         "resources/app/product.json",
@@ -710,7 +715,7 @@ fn find_product_json(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     ];
     for root in root_dirs {
         for rel in rels.iter() {
-            let path = root.join(*rel);
+            let path = join_rel(root, rel);
             if path.is_file() {
                 let text = read_limited_text(&path, 1024 * 1024);
                 return Some((path, text));
@@ -731,7 +736,7 @@ fn find_asar(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     ];
     for root in root_dirs {
         for rel in rels.iter() {
-            let path = root.join(*rel);
+            let path = join_rel(root, rel);
             if path.is_file() {
                 let text = read_limited_text(&path, 2 * 1024 * 1024);
                 return Some((path, text));
@@ -744,7 +749,7 @@ fn find_asar(root_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
 fn find_marker_rels(root_dirs: &[PathBuf], rels: &[&str]) -> Option<PathBuf> {
     for root in root_dirs {
         for rel in rels.iter() {
-            let path = root.join(*rel);
+            let path = join_rel(root, rel);
             if path.exists() {
                 return Some(path);
             }
@@ -1265,28 +1270,26 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
         }
     }
 
-    if framework.is_none() {
-        if file_contains_any(
+    if framework.is_none()
+        && file_contains_any(
             &target.resolved_binary,
             &[b"libQt", b"Qt5Core", b"Qt6Core", b"QtCore"],
         )
         .is_some()
-        {
-            matched.insert(target.resolved_binary.clone());
-            framework = Some((Framework::Qt, Confidence::Medium));
-        }
+    {
+        matched.insert(target.resolved_binary.clone());
+        framework = Some((Framework::Qt, Confidence::Medium));
     }
 
-    if framework.is_none() {
-        if file_contains_any(
+    if framework.is_none()
+        && file_contains_any(
             &target.resolved_binary,
             &[b"libgtk", b"libwebkit", b"webkit2gtk", b"gtk-3", b"gtk4"],
         )
         .is_some()
-        {
-            matched.insert(target.resolved_binary.clone());
-            framework = Some((Framework::Gtk, Confidence::Medium));
-        }
+    {
+        matched.insert(target.resolved_binary.clone());
+        framework = Some((Framework::Gtk, Confidence::Medium));
     }
 
     for scheme in desktop_schemes(&target.resolved_binary) {
