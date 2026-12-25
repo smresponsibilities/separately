@@ -111,9 +111,9 @@ fn doctor_exits_11_without_bubblewrap() {
 #[test]
 fn plan_prints_deterministic_json() {
     let h = home("plan-json");
-    let a = call(&h, &["plan", "cursor", "work", "--dry-run", "--json"]);
+    let a = call(&h, &["plan", "cursor", "plan", "--dry-run", "--json"]);
     assert_eq!(code(&a), 0, "{}", stderr(&a));
-    let b = call(&h, &["run", "cursor", "work", "--dry-run", "--json"]);
+    let b = call(&h, &["run", "cursor", "plan", "--dry-run", "--json"]);
     assert_eq!(code(&b), 0, "{}", stderr(&b));
     assert_eq!(a.stdout, b.stdout);
     let text = String::from_utf8_lossy(&a.stdout).into_owned();
@@ -136,9 +136,9 @@ fn add_unsupported_exits_20() {
 #[test]
 fn add_then_dry_run_exits_0() {
     let h = home("dryrun");
-    let added = call(&h, &["add", "cursor", "work"]);
+    let added = call(&h, &["add", "cursor", "dryrun"]);
     assert_eq!(code(&added), 0, "{}", stderr(&added));
-    let out = call(&h, &["run", "cursor", "work", "--dry-run"]);
+    let out = call(&h, &["run", "cursor", "dryrun", "--dry-run"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.contains("--user-data-dir="), "{text}");
@@ -153,7 +153,7 @@ fn run_with_missing_binary_exits_10() {
         &[
             "run",
             "cursor",
-            "work",
+            "binary",
             "--binary-path",
             missing.to_str().unwrap(),
         ],
@@ -167,17 +167,17 @@ fn run_with_missing_binary_exits_10() {
 #[test]
 fn purge_refuses_escape_exits_21() {
     let h = home("escape");
-    assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
+    assert_eq!(code(&call(&h, &["add", "cursor", "escape"])), 0);
     let outside = home("escape-outside");
-    let dir = h.join("profiles").join("cursor").join("work");
+    let dir = h.join("profiles").join("cursor").join("escape");
     std::fs::remove_dir_all(&dir).unwrap();
     link_dir(&outside, &dir);
-    let out = call(&h, &["remove", "cursor", "work", "--purge"]);
+    let out = call(&h, &["remove", "cursor", "escape", "--purge"]);
     assert_eq!(code(&out), 21, "{}", stderr(&out));
     assert!(stderr(&out).contains("error[ISOLATION_BREACH_RISK]"));
     assert!(outside.exists());
     // Without --purge the entry is dropped and the external target survives.
-    let out = call(&h, &["remove", "cursor", "work"]);
+    let out = call(&h, &["remove", "cursor", "escape"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(outside.exists());
     assert!(dir.symlink_metadata().is_ok());
@@ -186,15 +186,15 @@ fn purge_refuses_escape_exits_21() {
 #[test]
 fn purge_refuses_running_profile_exits_30() {
     let h = home("locked");
-    assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
-    let dir = h.join("profiles").join("cursor").join("work");
+    assert_eq!(code(&call(&h, &["add", "cursor", "locked"])), 0);
+    let dir = h.join("profiles").join("cursor").join("locked");
     std::fs::write(dir.join("lock"), format!("{}\n", std::process::id())).unwrap();
-    let out = call(&h, &["remove", "cursor", "work", "--purge"]);
+    let out = call(&h, &["remove", "cursor", "locked", "--purge"]);
     assert_eq!(code(&out), 30, "{}", stderr(&out));
     assert!(stderr(&out).contains("error[PROFILE_LOCKED]"));
     assert!(dir.exists());
     std::fs::remove_file(dir.join("lock")).unwrap();
-    let out = call(&h, &["remove", "cursor", "work", "--purge"]);
+    let out = call(&h, &["remove", "cursor", "locked", "--purge"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!dir.exists());
 }
@@ -204,26 +204,26 @@ fn failed_add_rolls_back_exits_31() {
     let h = home("rollback");
     let app_dir = h.join("profiles").join("cursor");
     std::fs::create_dir_all(&app_dir).unwrap();
-    std::fs::write(app_dir.join("work"), "in the way").unwrap();
-    let out = call(&h, &["add", "cursor", "work"]);
+    std::fs::write(app_dir.join("rollback"), "in the way").unwrap();
+    let out = call(&h, &["add", "cursor", "rollback"]);
     assert_eq!(code(&out), 31, "{}", stderr(&out));
     let err = stderr(&out);
     assert!(err.contains("error[PARTIAL_SETUP_ROLLED_BACK]"), "{err}");
     let store = std::fs::read_to_string(h.join("profiles.json")).unwrap_or_default();
-    assert!(!store.contains("\"work\""), "{store}");
+    assert!(!store.contains("\"rollback\""), "{store}");
 }
 
 #[test]
 fn corrupt_store_is_reported_and_backed_up() {
     let h = home("corrupt");
     std::fs::write(h.join("profiles.json"), "{ not json").unwrap();
-    let out = call(&h, &["add", "cursor", "work"]);
+    let out = call(&h, &["add", "cursor", "corrupt"]);
     assert_eq!(code(&out), 13, "{}", stderr(&out));
     assert!(stderr(&out).contains("error[STORE_CORRUPT]"));
     let backups = corrupt_backups(&h);
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), "{ not json");
-    let again = call(&h, &["add", "cursor", "work"]);
+    let again = call(&h, &["add", "cursor", "corrupt"]);
     assert_eq!(code(&again), 0, "{}", stderr(&again));
 }
 
@@ -245,7 +245,7 @@ fn read_only_commands_leave_the_store_alone() {
     std::fs::write(h.join("profiles.json"), "{ not json yet").unwrap();
     let list = call(&h, &["list"]);
     assert_eq!(code(&list), 0, "{}", stderr(&list));
-    let plan = call(&h, &["run", "cursor", "work", "--dry-run"]);
+    let plan = call(&h, &["run", "cursor", "readonly", "--dry-run"]);
     assert_eq!(code(&plan), 0, "{}", stderr(&plan));
     assert_eq!(
         std::fs::read_to_string(h.join("profiles.json")).unwrap(),

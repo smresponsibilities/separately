@@ -171,26 +171,26 @@ fn failed_vendor_spawn_releases_live_profile_guard() {
             .output()
             .unwrap()
     };
-    assert!(run(&["add", "cursor", "p1"]).status.success());
+    assert!(run(&["add", "cursor", "spawn"]).status.success());
     let bad = h.join("not-a-binary.exe");
     fs::write(&bad, b"not a launchable program\n").unwrap();
     let fail = run(&[
         "run",
         "cursor",
-        "p1",
+        "spawn",
         "--binary-path",
         bad.to_str().unwrap(),
     ]);
     assert_eq!(fail.status.code(), Some(11), "{fail:?}");
-    assert!(!h.join("profiles/cursor/p1/lock").exists());
+    assert!(!h.join("profiles/cursor/spawn/lock").exists());
     let good = common::canary_app();
     let recovery = run(&[
         "run",
         "cursor",
-        "p1",
+        "spawn",
         "--binary-path",
         good.to_str().unwrap(),
     ]);
     assert_eq!(recovery.status.code(), Some(0), "{recovery:?}");
-    assert!(run(&["remove", "cursor", "p1", "--purge"]).status.success());
+    assert!(run(&["remove", "cursor", "spawn", "--purge"]).status.success());
 }
