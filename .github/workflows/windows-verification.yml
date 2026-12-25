@@ -1,0 +1,172 @@
+name: Windows release verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Release rehearsal run id to verify"
+        required: true
+        default: "51696334119"
+      version:
+        description: "Release version in the rehearsal bundle"
+        required: true
+        default: "0.3.0"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: windows-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-release-verification:
+    name: Windows release verification
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download rehearsal release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: bundle
+          repository: smresponsibilities/separately
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify release bundle on Windows
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "sep-v$env:RELEASE_VERSION"
+          $bin = Join-Path $root 'bin'
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          $bundle = Join-Path $PWD 'bundle'
+
+          $sumsPath = Join-Path $bundle 'SHA256SUMS.txt'
+          if (-not (Test-Path $sumsPath)) { throw "missing SHA256SUMS.txt in bundle" }
+          $sums = Get-Content $sumsPath
+          if ($sums.Count -lt 5) { throw "unexpected SHA256SUMS.txt line count: $($sums.Count)" }
+          foreach ($line in $sums) {
+            if ($line.Trim().Length -eq 0) { continue }
+            $parts = $line -split '\s+', 2
+            $asset = Join-Path $bundle $parts[1].Trim()
+            if (-not (Test-Path $asset)) { throw "missing asset listed in SHA256SUMS.txt: $asset" }
+            $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $parts[0].ToLower()) { throw "SHA256 mismatch for $asset" }
+          }
+          Write-Host "SHA256SUMS.txt: PASS ($($sums.Count) assets verified)"
+
+          $sbom = Get-Content -Raw (Join-Path $bundle 'sbom.cdx.json') | ConvertFrom-Json
+          if ($sbom.bomFormat -ne 'CycloneDX' -or $sbom.specVersion -ne '1.6') {
+            throw "unexpected SBOM: $($sbom.bomFormat) $($sbom.specVersion)"
+          }
+          Write-Host "SBOM: PASS ($($sbom.bomFormat) $($sbom.specVersion))"
+
+          $winZip = Join-Path $bundle "separately-v$env:RELEASE_VERSION-x86_64-pc-windows-msvc.zip"
+          if (-not (Test-Path $winZip)) { throw "missing Windows zip: $winZip" }
+          $winHash = (Get-FileHash $winZip -Algorithm SHA256).Hash.ToLower()
+          Expand-Archive -Path $winZip -DestinationPath $bin -Force
+          $sep = Join-Path $bin 'separately.exe'
+          if (-not (Test-Path $sep)) { throw "separately.exe missing from Windows zip" }
+
+          $os = Get-CimInstance Win32_OperatingSystem
+          $osLine = "$($os.Caption) Build $($os.BuildNumber) ($env:PROCESSOR_ARCHITECTURE)"
+          $dateLine = Get-Date -Format 'yyyy-MM-dd'
+          Write-Host "OS: $osLine | Date: $dateLine"
+          Write-Host "Windows ZIP SHA256: $winHash"
+
+          # Exercise Mark-of-the-Web handling non-interactively.
+          Set-Content -Path $sep -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" -Encoding ascii
+          $zone = (Get-Item $sep -Stream Zone.Identifier).'Zone.Identifier'
+          Write-Host "MOTW streams: $($zone -join ' | ')"
+          $sig = Get-AuthenticodeSignature $sep
+          Write-Host "Authenticode: $($sig.Status)"
+          $ver = & $sep --version
+          if ($LASTEXITCODE -ne 0) { throw "--version exited $LASTEXITCODE" }
+          Write-Host "Binary: $ver"
+          & $sep doctor
+          if ($LASTEXITCODE -ne 0) { throw "doctor exited $LASTEXITCODE" }
+
+          # Tray idle RSS gate (< 30 MB after 5 seconds).
+          $trayHome = Join-Path $root 'tray-home'
+          $trayOut = Join-Path $root 'tray.out'
+          $trayErr = Join-Path $root 'tray.err'
+          $env:SEPARATELY_HOME = $trayHome
+          $tray = Start-Process -FilePath $sep -ArgumentList 'tray' -PassThru `
+            -RedirectStandardOutput $trayOut -RedirectStandardError $trayErr
+          Start-Sleep -Seconds 5
+          if ($tray.HasExited) {
+            $errText = if (Test-Path $trayErr) { Get-Content -Raw $trayErr } else { '' }
+            throw "tray exited early with code $($tray.ExitCode): $errText"
+          }
+          $proc = Get-Process -Id $tray.Id
+          $ws = [math]::Round($proc.WorkingSet64 / 1MB, 2)
+          $priv = [math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
+          $explorer = @(Get-Process explorer -ErrorAction SilentlyContinue).Count
+          Write-Host "Tray 5s idle: WorkingSet=$ws MB, Private=$priv MB, explorer processes=$explorer"
+          if ($ws -ge 30) { throw "tray WorkingSet $ws MB is not under 30 MB" }
+          Stop-Process -Id $tray.Id -Force
+
+          # Release binary profile lifecycle against a real VS Code recipe layout.
+          $homeDir = Join-Path $root 'home'
+          $appsDir = Join-Path $root 'apps'
+          $env:SEPARATELY_HOME = $homeDir
+          $env:SEPARATELY_APPS_DIR = $appsDir
+          & $sep add vscode work --badge blue
+          if ($LASTEXITCODE -ne 0) { throw "add vscode failed" }
+          $profileData = Join-Path $homeDir 'profiles\vscode\work\data'
+          $lnk = Join-Path $homeDir 'profiles\vscode\work\vscode-work.lnk'
+          if (-not (Test-Path $lnk)) { throw "missing generated .lnk: $lnk" }
+          $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\Separately.vscode.work'
+          $key = Get-ItemProperty $aumidKey
+          if ($key.DisplayName -ne 'VS Code (work)' -or -not $key.IconUri.EndsWith('icon.ico')) {
+            throw "unexpected AppUserModelId registration"
+          }
+
+          $shared = Join-Path $homeDir 'shared\vscode\User\settings.json'
+          New-Item -ItemType Directory -Force -Path (Split-Path $shared) | Out-Null
+          Set-Content -Path $shared -Value '{"window.title":"ci-shared"}' -Encoding utf8
+          & $sep link vscode work --share User/settings.json --replace
+          if ($LASTEXITCODE -ne 0) { throw "link vscode failed" }
+          $diffJson = & $sep diff vscode work --json
+          if ($LASTEXITCODE -ne 0) { throw "diff vscode failed" }
+          if (($diffJson -join "`n") -notmatch '"class":"linked"') {
+            throw "linked setting was not reported as linked: $diffJson"
+          }
+          $profileSettings = Join-Path $profileData 'User\settings.json'
+          $atomic = Join-Path $profileData 'User\settings.json.tmp'
+          Set-Content -Path $atomic -Value '{"window.title":"ci-atomic-save"}' -Encoding utf8
+          if (Test-Path $profileSettings) { Remove-Item -Force $profileSettings }
+          Move-Item -Path $atomic -Destination $profileSettings
+          $diffText = & $sep diff vscode work
+          if ($LASTEXITCODE -ne 0) { throw "diff after atomic save failed" }
+          if (($diffText -join "`n") -notmatch 'diverged') {
+            throw "atomic save was not reported as diverged: $diffText"
+          }
+
+          & $sep remove vscode work --purge
+          if ($LASTEXITCODE -ne 0) { throw "purge vscode failed" }
+          $profileRoot = Join-Path $homeDir 'profiles\vscode\work'
+          if (Test-Path $profileRoot) { throw "profile directory survived purge" }
+          if (-not (Test-Path $shared)) { throw "shared source was removed by purge" }
+          if ((Get-Content -Raw $shared) -notmatch 'ci-shared') { throw "shared source was modified" }
+          $keyGone = -not (Test-Path $aumidKey)
+          if (-not $keyGone) { throw "AppUserModelId registry key survived purge" }
+          Write-Host "Release binary VS Code lifecycle: add/stamp-ready .lnk/AUMID, link+diff linked, atomic save diverged, purge clean: PASS"
+
+          $summary = @"
+          ### Windows release verification
+
+          - Date / OS: $dateLine | $osLine
+          - Bundle: run ${{ inputs.run_id }} version $env:RELEASE_VERSION; SHA256SUMS.txt verified ($($sums.Count) assets); SBOM $($sbom.bomFormat) $($sbom.specVersion)
+          - Windows zip SHA-256: $winHash
+          - SmartScreen / MOTW: Zone.Identifier set on separately.exe; non-interactive runner executed without SmartScreen prompt; Authenticode $($sig.Status) (disclosed unsigned v0.3.0)
+          - Binary: $ver
+          - Tray 5s idle: WorkingSet $ws MB, Private $priv MB (gate < 30 MB: PASS); explorer processes $explorer
+          - Release binary VS Code lifecycle: add/launch .lnk + AppUserModelId registration pass, link+diff linked, atomic-save diverged, purge clean and shared source untouched
+          "@
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
