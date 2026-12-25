@@ -14,7 +14,7 @@ Play/project page: https://shivammahajan.com/separately/
 | macOS | Wrapper `.app` bundle with distinct bundle id | Experimental / untested |
 | Windows | Per-profile `.lnk` and AppUserModelID registration, with optional live-window stamping | Experimental; physical taskbar verification remains separate |
 
-Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. VS Code is `tested` with verification tier `physical_verified` on Windows from the GitHub-hosted Windows verification (evidence in `docs/verification/2026-12-windows11.md`), while its Linux and macOS lanes remain `ci_real_app` in `docs/verification/vscode.md`; every other recipe is `untested`. CI never promotes a recipe to `physical_verified`; that requires recorded evidence. `microsoft-teams` remains unsupported and is refused with a reason.
+Bundled recipes carry a separate four-tier verification record: `untested`, `ci_canary`, `ci_real_app`, or `physical_verified`. VS Code is `tested` with verification tier `ci_real_app` on Windows, Linux and macOS, where its official portable-app E2E passes (evidence in `docs/verification/vscode.md`), and every other recipe is `untested`. A GitHub-hosted Windows release-bundle pass is recorded in `docs/verification/2026-12-windows-ci.md`; it does not replace physical hardware verification. CI never promotes a recipe to `physical_verified`; that requires recorded physical-machine evidence. `microsoft-teams` remains unsupported and is refused with a reason.
 
 ## Install from source
 
