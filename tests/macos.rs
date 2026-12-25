@@ -122,3 +122,60 @@ fn mas_receipt_bundle_is_refused_and_a_plain_bundle_runs() {
     assert_eq!(code(&refused), 20, "{}", stderr(&refused));
     assert!(stderr(&refused).contains("error[APP_UNSUPPORTED]"));
 }
+
+#[test]
+fn user_local_vscode_bundle_launch_uses_recipe_name_not_display_name() {
+    let base = tmp("user-bundle-store").canonicalize().unwrap();
+    let home = tmp("user-bundle-home").canonicalize().unwrap();
+    let recipes = base.join("recipes");
+    let profiles = base.join("profiles");
+    let apps = base.join("wrappers");
+    fs::create_dir_all(&recipes).unwrap();
+    // Unique bundle name: an existing system copy must not satisfy this test.
+    let bundle = format!("User Install Fixture {}.app", std::process::id());
+    let recipe = include_str!("../recipes/vscode.yaml").replace("Visual Studio Code.app", &bundle);
+    fs::write(recipes.join("vscode.yaml"), recipe).unwrap();
+    let macos = home
+        .join("Applications")
+        .join(&bundle)
+        .join("Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let marker = base.join("started.txt");
+    let exe = macos.join("Code");
+    fs::write(
+        &exe,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SEPARATELY_RECEIPT\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let cmd = |args: &[&str]| {
+        bin()
+            .args(args)
+            .env("HOME", &home)
+            .env("SEPARATELY_HOME", &profiles)
+            .env("SEPARATELY_APPS_DIR", &apps)
+            .env("SEPARATELY_RECIPES_DIR", &recipes)
+            .env("SEPARATELY_RECEIPT", &marker)
+            .env("PATH", &base)
+            .env_remove("VSCODE_PORTABLE")
+            .env_remove("VSCODE_APPDATA")
+            .env_remove("VSCODE_DEV")
+            .output()
+            .unwrap()
+    };
+    let added = cmd(&["add", "vscode", "alpha"]);
+    assert_eq!(code(&added), 0, "{}", stderr(&added));
+    let ran = cmd(&["run", "vscode", "alpha"]);
+    assert_eq!(code(&ran), 0, "{}", stderr(&ran));
+    let args = fs::read_to_string(marker).unwrap();
+    let mut lines = args.lines();
+    let data = lines
+        .find_map(|x| x.strip_prefix("--user-data-dir="))
+        .unwrap();
+    assert!(Path::new(data).starts_with(&profiles), "{args}");
+    assert!(
+        args.lines()
+            .any(|x| x == format!("--extensions-dir={data}/extensions")),
+        "{args}"
+    );
+}

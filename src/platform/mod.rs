@@ -10,6 +10,8 @@ mod linux;
 mod linux_tray;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_resolver;
 #[cfg(target_os = "macos")]
 mod macos_tray;
 #[cfg(target_os = "windows")]

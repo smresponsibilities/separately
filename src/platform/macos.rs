@@ -19,75 +19,14 @@ pub fn watch_windows(_state: &JobState, _aumid: &str, _icon: &Path) -> Option<su
     None
 }
 
-fn leaf(exe: &str) -> String {
-    Path::new(exe)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| exe.to_string())
-}
-
 pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let mut checked = vec![];
-    let mut probe = |p: PathBuf| -> Option<PathBuf> {
-        checked.push(p.clone());
-        if p.is_file() {
-            Some(p)
-        } else {
-            None
-        }
-    };
-    let exes: Vec<String> = recipe.executables.get("macos").cloned().unwrap_or_default();
-    for pattern in recipe.detect.get("macos").into_iter().flatten() {
-        let base = PathBuf::from(pattern);
-        if base.extension().map(|e| e == "app").unwrap_or(false) {
-            for exe in &exes {
-                let candidate = base.join("Contents").join("MacOS").join(leaf(exe));
-                if let Some(hit) = probe(candidate) {
-                    return (Some(hit), checked);
-                }
-            }
-            continue;
-        }
-        if base.extension().is_some() {
-            if let Some(hit) = probe(base) {
-                return (Some(hit), checked);
-            }
-            continue;
-        }
-        for exe in &exes {
-            let candidate = base.join("Contents").join("MacOS").join(leaf(exe));
-            if let Some(hit) = probe(candidate) {
-                return (Some(hit), checked);
-            }
-        }
-    }
-    for exe in &exes {
-        if let Some(hit) = probe(PathBuf::from(exe)) {
-            return (Some(hit), checked);
-        }
-    }
-    let mut roots = vec![PathBuf::from("/Applications")];
-    if let Ok(home) = std::env::var("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
-    }
-    for root in roots {
-        let app = root.join(format!("{}.app", recipe.name));
-        for exe in &exes {
-            if let Some(hit) = probe(app.join("Contents").join("MacOS").join(leaf(exe))) {
-                return (Some(hit), checked);
-            }
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for exe in &exes {
-            for dir in std::env::split_paths(&paths) {
-                if let Some(hit) = probe(dir.join(leaf(exe))) {
-                    return (Some(hit), checked);
-                }
-            }
-        }
-    }
-    (None, checked)
+    let user_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+    super::macos_resolver::resolve_in(
+        recipe,
+        user_apps.as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        |p| p.is_file(),
+    )
 }
 
 /// The Mac App Store sandbox guard: a bundle carrying Contents/_MASReceipt
