@@ -192,5 +192,7 @@ fn failed_vendor_spawn_releases_live_profile_guard() {
         good.to_str().unwrap(),
     ]);
     assert_eq!(recovery.status.code(), Some(0), "{recovery:?}");
-    assert!(run(&["remove", "cursor", "spawn", "--purge"]).status.success());
+    assert!(run(&["remove", "cursor", "spawn", "--purge"])
+        .status
+        .success());
 }
