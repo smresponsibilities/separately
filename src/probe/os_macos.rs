@@ -69,6 +69,7 @@ pub fn parse_bundle_identifier(plist: &str) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_bundle_schemes(plist: &str) -> Vec<String> {
     plist_array_strings_after_key(plist, "CFBundleURLSchemes")
 }
