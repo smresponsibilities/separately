@@ -130,6 +130,20 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Probe official VS Code fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --bin separately
+          bin=target/release/separately
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="${bin}.exe"; fi
+          "$bin" probe "$SEPARATELY_E2E_VSCODE_BIN" --json > probe-vscode.json
+          grep -Fq '"framework":"vscode_fork"' probe-vscode.json
+          grep -Fq '"detected_oauth_schemes":["vscode"]' probe-vscode.json
+          grep -Fq '"--user-data-dir={profile_dir}"' probe-vscode.json
+          grep -Fq '"VSCODE_CLI_DATA_DIR":"{profile_dir}/cli"' probe-vscode.json
+          cat probe-vscode.json >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build and run VS Code E2E
         shell: bash
         run: |
