@@ -53,17 +53,13 @@ pub fn doctor_probe_env(lines: &mut Vec<String>) -> bool {
         lines.push(format!("ok   probe bwrap: {}", bwrap.display()));
     } else {
         missing = true;
-        lines.push(
-            "fail probe bwrap: not found on PATH (hint: install bubblewrap)".to_string(),
-        );
+        lines.push("fail probe bwrap: not found on PATH (hint: install bubblewrap)".to_string());
     }
     if let Some(xvfb) = find_on_path("xvfb-run") {
         lines.push(format!("ok   probe xvfb-run: {}", xvfb.display()));
     } else {
         missing = true;
-        lines.push(
-            "fail probe xvfb-run: not found on PATH (hint: install xvfb)".to_string(),
-        );
+        lines.push("fail probe xvfb-run: not found on PATH (hint: install xvfb)".to_string());
     }
     missing
 }

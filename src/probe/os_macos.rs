@@ -189,9 +189,7 @@ mod tests {
         assert_eq!(parse_bundle_schemes(plist), vec!["synth", "SynthApp://"]);
         assert_eq!(parse_bundle_identifier("<plist></plist>"), None);
         assert_eq!(
-            parse_bundle_identifier(
-                "<key>CFBundleIdentifier</key><string>bad/id</string>"
-            ),
+            parse_bundle_identifier("<key>CFBundleIdentifier</key><string>bad/id</string>"),
             None
         );
     }

@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn tmp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "separately-report-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("separately-report-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -67,13 +64,22 @@ fn report_is_written_on_pass_and_failure_without_secret_contents() {
     assert!(report.is_file(), "missing {}", report.display());
     let text = fs::read_to_string(&report).unwrap();
     assert!(!text.contains(secret), "secret leaked into report: {text}");
-    assert!(!stderr.contains(secret), "secret leaked into stderr: {stderr}");
-    assert!(!stdout.contains(secret), "secret leaked into stdout: {stdout}");
+    assert!(
+        !stderr.contains(secret),
+        "secret leaked into stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains(secret),
+        "secret leaked into stdout: {stdout}"
+    );
     assert!(text.contains("\"schema\":1"), "{text}");
     assert!(text.contains("\"status\":\"failed\""), "{text}");
     assert!(text.contains("\"exit_code\":22"), "{text}");
     assert!(text.contains("\"failing_phase\":4"), "{text}");
-    assert!(text.contains("\"leaked_paths\":[\".secret/token\"]"), "{text}");
+    assert!(
+        text.contains("\"leaked_paths\":[\".secret/token\"]"),
+        "{text}"
+    );
     assert!(text.contains("\"remediation_hint\":\""), "{text}");
     assert!(text.contains("\"candidate_attempts\":["), "{text}");
     assert!(text.contains("\"duration_ms\":"), "{text}");
@@ -89,16 +95,20 @@ fn report_is_written_for_collapse_and_inconclusive() {
         &["--verify", "--report", collapse_report.to_str().unwrap()],
         &[("CANARY_COLLAPSE_SECOND", "1")],
     );
-    assert_eq!(
-        collapse.status.code(),
-        Some(23),
-        "{}",
-        stderr_of(&collapse)
-    );
+    assert_eq!(collapse.status.code(), Some(23), "{}", stderr_of(&collapse));
     let collapse_text = fs::read_to_string(&collapse_report).unwrap();
-    assert!(collapse_text.contains("\"exit_code\":23"), "{collapse_text}");
-    assert!(collapse_text.contains("\"failing_phase\":2"), "{collapse_text}");
-    assert!(collapse_text.contains("\"status\":\"failed\""), "{collapse_text}");
+    assert!(
+        collapse_text.contains("\"exit_code\":23"),
+        "{collapse_text}"
+    );
+    assert!(
+        collapse_text.contains("\"failing_phase\":2"),
+        "{collapse_text}"
+    );
+    assert!(
+        collapse_text.contains("\"status\":\"failed\""),
+        "{collapse_text}"
+    );
 
     let inconclusive_report = dir.join("inconclusive.json");
     let inconclusive = run_probe(
@@ -189,7 +199,10 @@ fn progress_json_streams_monotonic_ndjson_events() {
         assert!(events.contains(&name), "missing {name}: {events:?}");
     }
     for pair in timestamps.windows(2) {
-        assert!(pair[0] <= pair[1], "timestamps not monotonic: {timestamps:?}");
+        assert!(
+            pair[0] <= pair[1],
+            "timestamps not monotonic: {timestamps:?}"
+        );
     }
     let last = stderr.lines().last().unwrap();
     assert!(last.contains("\"event\":\"probe_complete\""), "{last}");

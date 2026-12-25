@@ -1,8 +1,8 @@
 use crate::Failure;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
-use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, PROPVARIANT};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM};
+use windows::core::{GUID, HSTRING, PCWSTR, PROPVARIANT, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
@@ -55,8 +55,7 @@ impl ProbeJob {
 
     pub fn assign(&self, pid: u32) -> bool {
         unsafe {
-            let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)
-            else {
+            let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) else {
                 return false;
             };
             let job = HANDLE(self.handle as *mut c_void);
@@ -116,9 +115,7 @@ pub fn doctor_probe_env(lines: &mut Vec<String>) -> bool {
             false
         }
         None => {
-            lines.push(
-                "fail probe job-object: could not create Win32 Job Object".to_string(),
-            );
+            lines.push("fail probe job-object: could not create Win32 Job Object".to_string());
             true
         }
     }
@@ -209,8 +206,7 @@ pub fn find_stampable_window(pids: &[u32]) -> Option<bool> {
             Ok(store) => {
                 let pv = PROPVARIANT::from("Separately.Probe.Verification");
                 unsafe {
-                    store.SetValue(&PKEY_APPUSERMODEL_ID, &pv).is_ok()
-                        && store.Commit().is_ok()
+                    store.SetValue(&PKEY_APPUSERMODEL_ID, &pv).is_ok() && store.Commit().is_ok()
                 }
             }
             Err(_) => false,

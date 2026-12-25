@@ -12,9 +12,7 @@ mod verify;
 
 use crate::Failure;
 
-pub use emit::{
-    derive_recipe_id, render_recipe, render_recipe_verified, write_recipe_atomic,
-};
+pub use emit::{derive_recipe_id, render_recipe, render_recipe_verified, write_recipe_atomic};
 pub use fingerprint::{probe_path, CandidateStrategy, Confidence, Framework, ProbeFingerprint};
 pub use ladder::{run_ladder, LadderResult};
 pub use report::{render_report, write_report_atomic, ProgressStream, ReportData};

@@ -343,7 +343,11 @@ fn main() {
                                 .map(|attempt| attempt.warnings.clone())
                                 .unwrap_or_default();
                             match render_recipe_verified(
-                                &fingerprint, &strategy, &id, stamp, &warnings,
+                                &fingerprint,
+                                &strategy,
+                                &id,
+                                stamp,
+                                &warnings,
                             ) {
                                 Ok(rendered) => {
                                     let target_path = match &write {
@@ -411,7 +415,9 @@ fn main() {
                         .rev()
                         .find(|attempt| attempt.exit_code == code);
                     let failing_phase = chosen.and_then(|attempt| attempt.failing_phase);
-                    let leaked = chosen.map(|attempt| attempt.leaked_paths.len()).unwrap_or(0);
+                    let leaked = chosen
+                        .map(|attempt| attempt.leaked_paths.len())
+                        .unwrap_or(0);
                     eprintln!(
                         "{}",
                         stream.probe_complete(

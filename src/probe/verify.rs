@@ -164,6 +164,7 @@ impl Session {
         let child = cmd.spawn().map_err(|e| Failure::ProbeInconclusive {
             reason: format!("cannot launch {}: {e}", binary.display()),
         })?;
+        #[cfg(target_os = "windows")]
         let pid = child.id();
         self.children.push(child);
         #[cfg(target_os = "windows")]
@@ -735,12 +736,7 @@ pub fn verify_candidate(
         let new_keys: Vec<String> = after_keys.difference(&registry_before).cloned().collect();
         state.os_checks.insert(
             "windows_registry_diff".into(),
-            if new_keys.is_empty() {
-                "pass"
-            } else {
-                "warn"
-            }
-            .into(),
+            if new_keys.is_empty() { "pass" } else { "warn" }.into(),
         );
         for key in new_keys {
             state.warnings.push(format!(
