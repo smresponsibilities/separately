@@ -60,6 +60,7 @@ fn valid_text() -> String {
 
 #[test]
 fn recipes_parse_and_statuses() {
+    common::isolated_host_dirs();
     let rs = builtin_recipes();
     assert_eq!(rs.len(), 7);
     assert_eq!(
@@ -171,6 +172,7 @@ fn invalid_recipe_names_field_and_line() {
 
 #[test]
 fn verification_metadata_is_required_valid_and_consistent() {
+    common::isolated_host_dirs();
     let recipe = parse_recipe(&valid_text()).unwrap();
     assert_eq!(recipe.verification.tier, VerificationTier::Untested);
     assert!(recipe.verification.verified_os.is_empty());
