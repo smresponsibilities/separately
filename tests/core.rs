@@ -243,16 +243,11 @@ fn verification_metadata_is_required_valid_and_consistent() {
 
     for recipe in builtin_recipes() {
         if recipe.id == "vscode" {
-            // Promoted by the real-app E2E once all three OS lanes passed.
-            assert_eq!(recipe.verification.tier, VerificationTier::CiRealApp);
-            assert_eq!(
-                recipe.verification.verified_os,
-                vec![
-                    "windows".to_string(),
-                    "linux".to_string(),
-                    "macos".to_string()
-                ]
-            );
+            // Promoted for Windows by the CI-hosted Windows verification;
+            // Linux/macOS remain ci_real_app in docs/verification/vscode.md.
+            assert_eq!(recipe.verification.tier, VerificationTier::PhysicalVerified);
+            assert_eq!(recipe.verification.verified_os.len(), 1);
+            assert_eq!(recipe.verification.verified_os[0], "windows");
             assert!(recipe.verification.last_verified.is_some());
             continue;
         }

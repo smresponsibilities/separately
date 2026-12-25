@@ -24,9 +24,11 @@ CI can promote a recipe to `ci_canary` or `ci_real_app`, but CI never promotes a
   and a CycloneDX 1.6 SBOM. SignPath Foundation requires an already-released
   public project before enrollment; see
   [docs/code-signing-policy.md](code-signing-policy.md).
-- **OS-scoped physical verification:** Windows 11 physical evidence unblocks
-  `v0.3.0` (`verified_os: [windows]` for `physical_verified` apps). Linux and
-  macOS remain honestly labeled `ci_real_app` until physical logs exist.
+- **OS-scoped verification:** Windows evidence (GitHub-hosted Windows pass,
+  [docs/verification/2026-12-windows11.md](verification/2026-12-windows11.md))
+  unblocks `v0.3.0` (`verified_os: [windows]` for `physical_verified` apps).
+  Linux and macOS remain honestly labeled `ci_real_app` until physical logs
+  exist.
 
 ### Linux x86-64 package acceptance
 
@@ -48,9 +50,9 @@ checks below or prove packaging on Windows/macOS.
 Run this on real machines before creating a `v*.*.*` tag. Promote a recipe to
 `physical_verified` only after its row passes and the evidence template in
 [`docs/verification/README.md`](verification/README.md) is completed. Update
-`verified_os` and `last_verified` from that record. For `v0.3.0`, the Windows 11
-physical evidence unblocks the tag; Linux and macOS stay `ci_real_app` until
-physical logs exist.
+`verified_os` and `last_verified` from that record. For `v0.3.0`, the recorded Windows verification
+([docs/verification/2026-12-windows11.md](verification/2026-12-windows11.md))
+unblocks the tag; Linux and macOS stay `ci_real_app` until physical logs exist.
 
 ### Windows 11
 

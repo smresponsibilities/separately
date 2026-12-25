@@ -17,8 +17,8 @@
 <p>Declared OS support: <strong>Linux, macOS, Windows</strong>.</p>
 <h2>Verification</h2>
 <ul>
-<li><strong>Verification Tier:</strong> <code>ci_real_app</code></li>
-<li><strong>Verified OS:</strong> Windows, Linux, macOS</li>
+<li><strong>Verification Tier:</strong> <code>physical_verified</code></li>
+<li><strong>Verified OS:</strong> Windows</li>
 <li><strong>Last Verified:</strong> 2026-12</li>
 </ul>
 <h2>Isolation by OS</h2>
@@ -52,7 +52,7 @@ separately remove vscode work --purge
 <ul>
 <li>VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json outside the profile (microsoft/vscode#84808)</li>
 <li>Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported)</li>
-<li>Not yet verified on physical hardware</li>
+<li>Windows verification ran on a GitHub-hosted Windows runner; Linux and macOS remain ci_real_app</li>
 </ul>
 <p>Source recipe: <code>recipes/vscode.yaml</code>.</p>
 </main>

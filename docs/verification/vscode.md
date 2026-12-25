@@ -1,8 +1,11 @@
-# VS Code — real-app CI evidence
+# VS Code — verification evidence
 
-VS Code carries `ci_real_app` for all three hosted OS lanes
-(`verified_os: [windows, linux, macos]`), from the hosted real-app E2E. These
-runs do not verify physical hardware.
+VS Code has `status: tested` and `verification.tier: physical_verified` with
+`verified_os: [windows]` from the GitHub-hosted Windows verification in
+[2026-12-windows11.md](2026-12-windows11.md). Linux and macOS remain
+`ci_real_app` from the hosted real-app E2E recorded below; the recipe schema
+stores one tier and OS list per recipe, so that lane coverage is documented
+here rather than in `recipes/vscode.yaml`.
 
 - Commit: `98a9acd`
 - App: official portable VS Code **1.151.1** (`SEPARATELY_E2E_VSCODE_VERSION=1.151.1`),
@@ -15,7 +18,8 @@ runs do not verify physical hardware.
 
 ## VS Code — Windows
 
-- Verification tier: ci_real_app
+- Verification tier: ci_real_app at the time of this run; later promoted to
+  physical_verified for Windows via [2026-12-windows11.md](2026-12-windows11.md)
 - OS build: `windows-latest` GitHub-hosted runner
 - App version: 1.151.1 (`win32-x64-archive` portable zip, `Code.exe`)
 - Test date: 2026-12-24
