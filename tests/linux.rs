@@ -207,11 +207,7 @@ fn sandbox_args_forward_recipe_env_via_setenv() {
     let plan = sandbox_args(&i);
     let at = plan
         .windows(3)
-        .position(|w| {
-            w[0] == "--setenv"
-                && w[1] == "VSCODE_CLI_DATA_DIR"
-                && w[2] == "/s/data/cli"
-        })
+        .position(|w| w[0] == "--setenv" && w[1] == "VSCODE_CLI_DATA_DIR" && w[2] == "/s/data/cli")
         .expect("recipe env is forwarded via --setenv");
     let end = plan
         .iter()

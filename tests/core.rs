@@ -59,7 +59,10 @@ fn valid_text() -> String {
 fn recipes_parse_and_statuses() {
     let rs = builtin_recipes();
     assert_eq!(rs.len(), 7);
-    assert_eq!(rs.iter().filter(|r| r.status == Status::Untested).count(), 5);
+    assert_eq!(
+        rs.iter().filter(|r| r.status == Status::Untested).count(),
+        5
+    );
     assert_eq!(find_recipe("vscode").unwrap().status, Status::Tested);
     assert_eq!(check_recipes().unwrap(), 7);
     let teams = find_recipe("microsoft-teams").unwrap();
@@ -323,7 +326,7 @@ fn recipe_env_expands_profile_dir_in_plans() {
     for id in ["vscode", "cursor"] {
         let recipe = find_recipe(id).unwrap();
         let data_dir = base.join("profiles").join(id).join("work").join("data");
-        let cli_dir = data_dir.join("cli").to_string_lossy().into_owned();
+        let cli_dir = format!("{}/cli", data_dir.display());
         let expected_data_arg = format!("--user-data-dir={}", data_dir.display());
         for spec in [
             build_command(&recipe, &base, "work", false, None).unwrap(),
