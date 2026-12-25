@@ -114,7 +114,7 @@ fn tray_actions_use_the_core_create_launch_and_purge_paths() {
             TrayMenuItem::Action {
                 action: TrayAction::Create { app, profile },
                 ..
-            } if app == "cursor" => Some(TrayAction::Create {
+            } if app == "discord" => Some(TrayAction::Create {
                 app: app.clone(),
                 profile: profile.clone(),
             }),
@@ -147,7 +147,7 @@ fn tray_actions_use_the_core_create_launch_and_purge_paths() {
     )
     .unwrap();
     assert!(warnings.iter().any(|line| line.contains("warning:")));
-    assert!(warnings.iter().any(|line| line.contains("cursor://")));
+    assert!(warnings.iter().any(|line| line.contains("discord://")));
     let token = profile_dir(&base, &app, &profile)
         .join("data")
         .join("token.txt");

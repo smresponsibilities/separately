@@ -189,6 +189,7 @@ pub fn bwrap_plan(
     _exe: &str,
     _args: Vec<String>,
     _extra_binds: Vec<PathBuf>,
+    _env: Vec<(String, String)>,
 ) -> Vec<String> {
     Vec::new()
 }

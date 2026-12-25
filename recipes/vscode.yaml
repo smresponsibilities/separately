@@ -1,7 +1,7 @@
 schema: 1
 id: vscode
 name: VS Code
-status: untested
+status: tested
 oauth_mode: custom-scheme
 oauth_scheme: vscode://
 detect:
@@ -16,6 +16,7 @@ executables:
 args: [--user-data-dir={profile_dir}, --extensions-dir={profile_dir}/extensions, --disable-gpu]
 env:
   SEPARATELY_PROFILE_DIR: "{profile_dir}"
+  VSCODE_CLI_DATA_DIR: "{profile_dir}/cli"
 shareable_paths: [extensions, snippets, User/settings.json]
 caveats: [VS Code writes its startup flags to %USERPROFILE%\.vscode\argv.json outside the profile (microsoft/vscode#84808), Stock VS Code Linux windows share the code WM_CLASS (taskbar grouping not supported), Not yet verified on physical hardware]
 

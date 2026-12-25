@@ -74,10 +74,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             kind: linux
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            kind: macos
-          - target: x86_64-apple-darwin
+          - target: macos
             os: macos-latest
             kind: macos
     runs-on: ${{ matrix.os }}
@@ -93,8 +90,15 @@ jobs:
           grep -n "^version = \"${version}\"" Cargo.toml
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Add Rust target(s)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.kind }}" = "macos" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          else
+            rustup target add "${{ matrix.target }}"
+          fi
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev fakeroot
@@ -102,24 +106,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --target ${{ matrix.target }} --bin separately
+          if [ "${{ matrix.kind }}" = "macos" ]; then
+            for target in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --release --target "$target" --bin separately
+            done
+          else
+            cargo build --release --target ${{ matrix.target }} --bin separately
+          fi
       - name: Assert stripped binary is under 10 MB
         shell: bash
         run: |
           set -euo pipefail
-          target="${{ matrix.target }}"
-          bin="target/${target}/release/separately"
-          if [ "${{ runner.os }}" = "Windows" ]; then bin="${bin}.exe"; fi
-          test -f "$bin"
-          size=$(wc -c < "$bin" | tr -d ' ')
-          limit=10485760
-          echo "separately binary size for ${target}: ${size} bytes"
-          if [ "$size" -ge "$limit" ]; then
-            echo "binary size ${size} bytes is not under ${limit} bytes" >&2
-            exit 1
+          if [ "${{ matrix.kind }}" = "macos" ]; then
+            targets="aarch64-apple-darwin x86_64-apple-darwin"
+          else
+            targets="${{ matrix.target }}"
           fi
+          limit=10485760
           mkdir -p dist
-          printf '%s %s\n' "${{ matrix.target }}" "$size" > "dist/size-${{ matrix.target }}.txt"
+          for target in $targets; do
+            bin="target/${target}/release/separately"
+            if [ "${{ runner.os }}" = "Windows" ]; then bin="${bin}.exe"; fi
+            test -f "$bin"
+            size=$(wc -c < "$bin" | tr -d ' ')
+            echo "separately binary size for ${target}: ${size} bytes"
+            if [ "$size" -ge "$limit" ]; then
+              echo "binary size ${size} bytes is not under ${limit} bytes" >&2
+              exit 1
+            fi
+            printf '%s %s\n' "$target" "$size" > "dist/size-${target}.txt"
+          done
       - name: Package (Windows zip)
         if: matrix.kind == 'windows'
         shell: pwsh
@@ -146,16 +162,37 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.meta.outputs.version }}"
-          asset="separately-v${version}-${{ matrix.target }}.tar.gz"
-          rm -rf stage && mkdir -p stage
-          cp "target/${{ matrix.target }}/release/separately" LICENSE README.md stage/
-          tar -czf "dist/${asset}" -C stage separately LICENSE README.md
-          ls -l "dist/${asset}"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            asset="separately-v${version}-${target}.tar.gz"
+            rm -rf stage && mkdir -p stage
+            cp "target/${target}/release/separately" LICENSE README.md stage/
+            tar -czf "dist/${asset}" -C stage separately LICENSE README.md
+            ls -l "dist/${asset}"
+          done
       - name: Upload target artifact
+        if: matrix.kind != 'macos'
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
           path: dist/*
+          if-no-files-found: error
+      - name: Upload macOS arm64 artifact
+        if: matrix.kind == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-aarch64-apple-darwin
+          path: |
+            dist/separately-v*-aarch64-apple-darwin.tar.gz
+            dist/size-aarch64-apple-darwin.txt
+          if-no-files-found: error
+      - name: Upload macOS x64 artifact
+        if: matrix.kind == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-x86_64-apple-darwin
+          path: |
+            dist/separately-v*-x86_64-apple-darwin.tar.gz
+            dist/size-x86_64-apple-darwin.txt
           if-no-files-found: error
 
   assemble:
