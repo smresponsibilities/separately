@@ -80,6 +80,14 @@ Fix the two UX breakages every existing cloner ignores.
 | **SEP-042** | Recipe-to-docs generator: compile `recipes/*.yaml` into `/separately/apps/<slug>/` + compatibility matrix | CI fails if the published matrix diverges from `recipes/` |
 | **SEP-043** | Distribution: WinGet, Scoop, Homebrew **Formula** (cross-platform CLI formula, not Cask), AUR, `.deb` + `.tar.gz` (AppImage deferred for v0.3.0), disclosed unsigned `v0.3.0` with post-release SignPath Foundation OSS signing | Tagged release with LF SHA-256 checksums and CycloneDX 1.6 SBOM; OS-scoped physical verification (`verified_os: [windows]` for `physical_verified` apps; Linux/macOS stay `ci_real_app` until physical logs exist) |
 
+## Milestone 5 — Intelligent app prober and empirical leak verifier (`v0.4.0`)
+
+Read-only target fingerprinting plus sterile decoy-home verification before
+recommending an isolation strategy or emitting a local recipe. See
+[docs/roadmap-v0.4.md](docs/roadmap-v0.4.md) for SEP-050 through SEP-055,
+including the static fingerprint matrix, bounded escalation ladder, deliverables,
+numbered substeps, tests, progress signals, and failure modes.
+
 ## Scope kill gates
 
 Enforced by the maintainer, written down so the decision is not relitigated.

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn home(name: &str) -> PathBuf {
+    common::isolated_host_dirs();
     let d = std::env::temp_dir().join(format!("separately-sync-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();

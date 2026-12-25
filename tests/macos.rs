@@ -1,11 +1,14 @@
 #![cfg(target_os = "macos")]
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn tmp(name: &str) -> PathBuf {
+    common::isolated_host_dirs();
     let d = std::env::temp_dir().join(format!("separately-macos-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();

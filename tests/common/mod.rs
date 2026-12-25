@@ -1,4 +1,25 @@
+#![allow(dead_code)]
+
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+static ISOLATED_HOST_DIRS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Per-test-process temp directories for host launcher/config env vars so a
+/// panicking test never writes into the developer's real launcher folders.
+pub fn isolated_host_dirs() -> &'static PathBuf {
+    ISOLATED_HOST_DIRS.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("separately-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["apps", "xdg-data", "appdata"] {
+            std::fs::create_dir_all(root.join(sub)).expect("create isolated host dir");
+        }
+        std::env::set_var("SEPARATELY_APPS_DIR", root.join("apps"));
+        std::env::set_var("XDG_DATA_HOME", root.join("xdg-data"));
+        std::env::set_var("APPDATA", root.join("appdata"));
+        root
+    })
+}
 
 /// The canary fixture is a separate `publish = false` workspace member, so its
 /// binary is not exposed through `CARGO_BIN_EXE_*` in this package. The fixture's
