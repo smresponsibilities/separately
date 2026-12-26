@@ -54,6 +54,10 @@ impl Failure {
 
 - **No silent degradation of isolation.** If a recipe requires `bwrap` and `bwrap` fails — for example Ubuntu's AppArmor restricting unprivileged user namespaces — abort with `11`. Launching the bare app would open the primary account and leak its session.
 - **Transactional `add` and `remove`.** Stage profile folders and icons in a temp directory, validate, then commit `profiles.json` through an atomic rename. Any error deletes the staged tree, so no half-broken shortcut or zombie entry survives.
+- **Retained data must not be overwritten.** After non-purge removal,
+  `add` refuses an existing unregistered profile directory or link with
+  `21 RETAINED_PROFILE` before staging. Choose a different name or archive the
+  retained folder first. A regular blocking file still returns exit `31`.
 - **Bounded `--purge`.** Canonicalize before deleting, then assert the path is strictly nested under `separately_data_root/profiles/<app>/<profile>/` and is never `$HOME`, `%APPDATA%`, or a symlink resolving outside the managed root.
 - **Crash and orphan hygiene.** `--die-with-parent` for `bwrap`, Job Objects (or process-handle waits) for the Windows stamper, lifecycle-bound `xdg-dbus-proxy`. Killing a profile or crashing `separately` leaves no ghost processes.
 - **Upstream drift.** When an app moves its executable (Squirrel/MSIX versioned paths such as `app-1.0.9xxx`), catch the stale cached path on launch, re-run the locator once, update the cache, and only fail with `10` if re-discovery also misses.

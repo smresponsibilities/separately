@@ -6,7 +6,7 @@ Separately is a CLI-first profile launcher: it launches the installed binary wit
 
 Play/project page: https://shivammahajan.com/separately/
 
-## Status (v0.0.1, in development)
+## Status (latest release: [v0.3.0](https://github.com/smresponsibilities/separately/releases/tag/v0.3.0))
 
 | OS | Launcher | Status |
 |---|---|---|
@@ -47,6 +47,12 @@ the same core launch, create and purge functions as the CLI. Linux needs a
 StatusNotifierWatcher host (KDE Plasma, XFCE, or a GNOME AppIndicator extension).
 
 Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\separately`, `~/Library/Application Support/separately`; override with `SEPARATELY_HOME`).
+
+`remove` without `--purge` unregisters a profile but keeps its files. A later
+`add` using that same app and profile name refuses to overwrite the retained
+folder. Choose a new profile name, or first move the retained folder to a
+location you want to keep. Use `remove --purge` only when you intend to delete
+a still-registered profile's files.
 
 **VS Code:** Choose a non-portable installation and start from a shell without
 `VSCODE_APPDATA`, `VSCODE_PORTABLE`, or `VSCODE_DEV`. These can override its

@@ -125,10 +125,22 @@ A release tag requires the CI/schema, canary, real-app E2E, OS artifact, and phy
 - **Signing:** `v0.3.0` ships as a disclosed **unsigned** release backed by `SHA256SUMS.txt` and a CycloneDX 1.6 SBOM. SignPath Foundation requires an already-released public project before enrollment; provenance and the post-`v0.3.0` signing plan live in [docs/code-signing-policy.md](docs/code-signing-policy.md).
 - **Verification tiers:** `v0.3.0` ships with VS Code at `ci_real_app` for `verified_os: [windows, linux, macos]`. The GitHub-hosted Windows checks in [docs/verification/2026-12-windows-ci.md](docs/verification/2026-12-windows-ci.md) are supporting CI evidence only — not a physical Windows 11 pass — so no recipe is `physical_verified` yet; promote only after real-hardware evidence is recorded.
 
-## Deferred to v0.3.1
+## v0.3.1 maintenance gates
 
-- Isolate test launchers in `tests/common/mod.rs` with temporary `SEPARATELY_APPS_DIR`, `XDG_DATA_HOME`, and `APPDATA` directories so a panicking test cannot leave launchers or registry entries on the host.
-- Normalize `{profile_dir}/...` environment-template expansions to native Windows separators so `plan --json` and strict Win32 consumers never see mixed separators.
+- Implemented in the v0.3.1 draft: one native path expansion for plan, launch
+  and probe, including nested Windows suffixes and UNC profile roots. Fixed
+  argument text and unrelated URLs remain unchanged.
+- Implemented in the v0.3.1 draft: a non-purge removal never makes its retained
+  data eligible for deletion by `add`. Portable CLI regressions cover existing
+  data and a dangling link; reuse of the same name requires moving the old data
+  or choosing a new profile name. No automatic reattachment of old account data.
+- Existing fixture setup isolates the temporary macOS launcher directory, XDG
+  data and APPDATA. Native Windows tests still create and remove test-owned
+  HKCU AUMID registration keys. Do not call that a registry sandbox.
+- SEP-040 still needs exact native macOS wrapper evidence for the new
+  per-user app-bundle resolution and a separate real Dock identity check.
+  See [release checklist](docs/release-checklist.md) for the platform evidence
+  required before tagging.
 
 ## Current state against this plan
 

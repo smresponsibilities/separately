@@ -9,6 +9,7 @@ mod badge;
 mod docs;
 mod platform;
 mod probe;
+mod profile_template;
 mod recipes;
 mod tray;
 mod vscode;
@@ -61,6 +62,9 @@ pub enum Failure {
         path: PathBuf,
         why: String,
     },
+    RetainedProfile {
+        path: PathBuf,
+    },
     ProbeLeakDetected {
         leaked_paths: Vec<String>,
     },
@@ -88,7 +92,7 @@ impl Failure {
             Failure::InvalidInput { .. } => 12,
             Failure::StoreCorrupt { .. } => 13,
             Failure::AppUnsupported { .. } => 20,
-            Failure::IsolationBreachRisk { .. } => 21,
+            Failure::IsolationBreachRisk { .. } | Failure::RetainedProfile { .. } => 21,
             Failure::ProbeLeakDetected { .. } => 22,
             Failure::ProbeSingleInstanceCollapse { .. } => 23,
             Failure::ProbeInconclusive { .. } => 24,
@@ -105,6 +109,7 @@ impl Failure {
             Failure::StoreCorrupt { .. } => "STORE_CORRUPT",
             Failure::AppUnsupported { .. } => "APP_UNSUPPORTED",
             Failure::IsolationBreachRisk { .. } => "ISOLATION_BREACH_RISK",
+            Failure::RetainedProfile { .. } => "RETAINED_PROFILE",
             Failure::ProbeLeakDetected { .. } => "PROBE_LEAK_DETECTED",
             Failure::ProbeSingleInstanceCollapse { .. } => "PROBE_SINGLE_INSTANCE_COLLAPSE",
             Failure::ProbeInconclusive { .. } => "PROBE_INCONCLUSIVE",
@@ -135,6 +140,9 @@ impl Failure {
             }
             Failure::IsolationBreachRisk { .. } => {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
+            }
+            Failure::RetainedProfile { .. } => {
+                "choose a new name, or move the retained profile folder aside before re-adding".into()
             }
             Failure::ProbeLeakDetected { .. } => {
                 "add a flag or env override that moves the leaked paths inside {profile_dir}, then probe --verify again".into()
@@ -193,6 +201,11 @@ impl fmt::Display for Failure {
             }
             Failure::AppUnsupported { app, reason } => write!(f, "{app} is unsupported: {reason}"),
             Failure::IsolationBreachRisk { path, why } => write!(f, "{}: {why}", path.display()),
+            Failure::RetainedProfile { path } => write!(
+                f,
+                "{} already exists without a registration; nothing was changed",
+                path.display()
+            ),
             Failure::ProbeLeakDetected { leaked_paths } => {
                 write!(
                     f,
@@ -1416,6 +1429,28 @@ pub fn add_profile(
         ));
     }
     let dir = profile_dir(base, app, profile);
+    // A non-purge removal deliberately leaves data (and perhaps shared
+    // settings) behind. Creating a new profile must not overwrite it or
+    // silently reuse data without the original consent/link metadata.
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.is_file() => {
+            return Err(Failure::PartialSetupRolledBack {
+                // Preserve the existing typed failure for an ordinary blocking
+                // file, without staging anything or truncating that file.
+                step: "commit".into(),
+                source: format!("profile path is an existing file: {}", dir.display()),
+            });
+        }
+        Ok(_) => return Err(Failure::RetainedProfile { path: dir }),
+        Err(error) => {
+            return Err(Failure::PartialSetupRolledBack {
+                step: "inspect profile path".into(),
+                source: error.to_string(),
+            })
+        }
+    }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
     let parent = dir
         .parent()
         .map(Path::to_path_buf)
@@ -1448,16 +1483,6 @@ pub fn add_profile(
             step: "store".into(),
             source: f.to_string(),
         });
-    }
-    if dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&dir) {
-            let _ = save_store(base, &previous);
-            let _ = fs::remove_dir_all(&stage);
-            return Err(Failure::PartialSetupRolledBack {
-                step: "commit".into(),
-                source: e.to_string(),
-            });
-        }
     }
     if let Err(e) = fs::rename(&stage, &dir) {
         let _ = save_store(base, &previous);
@@ -1726,12 +1751,7 @@ pub fn build_command(
                 checked: vec![],
             })?,
     };
-    let dir_text = dir.to_string_lossy();
-    let sep = std::path::MAIN_SEPARATOR;
-    let fill = |s: &str| {
-        s.replace("{profile_dir}/", &format!("{dir_text}{sep}"))
-            .replace("{profile_dir}", &dir_text)
-    };
+    let fill = |s: &str| profile_template::expand(s, &dir);
     let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         args.push(format!("--class=separately-{}-{}", recipe.id, profile));
