@@ -105,6 +105,30 @@ pub fn after_commit(
         })
 }
 
+pub fn refresh_wrapper(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    let result = (|| {
+        let wrapper = super::macos_wrapper::Wrapper::new(base, &recipe.id, profile)?;
+        wrapper.refresh(
+            dir,
+            &apps_dir(),
+            &recipe.name,
+            &std::env::current_exe()?,
+            &std::path::absolute(crate::local_recipes_dir())?,
+            &crate::badged_icns(badge),
+        )
+    })();
+    result.map_err(|error| Failure::PartialSetupRolledBack {
+        step: "macOS wrapper refresh".into(),
+        source: error.to_string(),
+    })
+}
+
 pub fn preflight() -> Result<(), Failure> {
     Ok(())
 }

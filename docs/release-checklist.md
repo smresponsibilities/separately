@@ -122,11 +122,15 @@ Also confirm on Linux:
 
 ### macOS (optional smoke, complements CI)
 
-On a Mac, run `separately add cursor work`, open
-`~/Applications/Separately/Cursor (work).app`, sign in to a second account, and
-confirm two Dock icons; run `separately remove cursor work` and confirm the
-wrapper is removed. Check a Mac App Store build (with
-`Contents/_MASReceipt/receipt`) is refused with exit `20`.
+On a Mac, run `separately add cursor work` and open the wrapper reported by
+`separately plan cursor work --json`. Sign in to a second account and confirm
+two Dock icons. Close it, then use `separately wrapper-refresh cursor work`
+from a moved CLI and reopen the same registered wrapper. Check that it still
+opens the existing account and that removing the profile removes only its
+registered wrapper. For a legacy profile, verify refresh returned a new
+wrapper without removing the old one; replace any old pinned shortcut by
+hand. Check a Mac App Store build (with `Contents/_MASReceipt/receipt`) is
+refused with exit `20`.
 
 ### macOS MSIX note
 

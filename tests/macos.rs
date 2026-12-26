@@ -279,3 +279,77 @@ fn duplicate_profile_names_in_distinct_stores_launch_their_own_data() {
         );
     }
 }
+
+#[test]
+fn legacy_refresh_keeps_profile_bytes_and_refuses_busy_or_redirected_data() {
+    let base = tmp("refresh-store").canonicalize().unwrap();
+    let apps = tmp("refresh-apps");
+    let wrong = base.join("wrong-store");
+    let run = |args: &[&str]| call(&base, &apps, args);
+    let not_registered = call(&wrong, &apps, &["wrapper-refresh", "cursor", "alpha"]);
+    assert_eq!(code(&not_registered), 12, "{}", stderr(&not_registered));
+    assert!(!wrong.exists());
+    let added = run(&["add", "cursor", "alpha", "--badge", "blue"]);
+    assert_eq!(code(&added), 0, "{}", stderr(&added));
+    let dir = base.join("profiles/cursor/alpha");
+    let profile_index = base.join("profiles.json");
+    let registration = dir.join("macos-wrapper.path");
+    let original = PathBuf::from(fs::read_to_string(&registration).unwrap());
+    let legacy = apps.join("Cursor (alpha).app");
+    fs::rename(&original, &legacy).unwrap();
+    fs::remove_file(&registration).unwrap();
+    fs::remove_file(legacy.join("Contents/Resources/separately-owner-v1")).unwrap();
+    let original_legacy = fs::read(legacy.join("Contents/MacOS/launcher")).unwrap();
+    let legacy_icon = fs::read(legacy.join("Contents/Resources/icon.icns")).unwrap();
+    let before = fs::read(&profile_index).unwrap();
+    let data = dir.join("data");
+    let private_marker = data.join("user-state");
+    fs::write(&private_marker, b"owned profile data").unwrap();
+    let receipt = || fs::read_to_string(&registration).unwrap();
+    let refresh = || run(&["wrapper-refresh", "cursor", "alpha"]);
+
+    let active = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(base.join("lifecycle-locks/cursor/alpha"))
+        .unwrap();
+    active.try_lock().unwrap();
+    let refused = refresh();
+    assert_eq!(code(&refused), 30, "{}", stderr(&refused));
+    assert!(!registration.exists());
+    assert!(!original.exists());
+    drop(active);
+
+    let detached = base.join("detached-data");
+    fs::rename(&data, &detached).unwrap();
+    std::os::unix::fs::symlink(&detached, &data).unwrap();
+    let refused = refresh();
+    assert_eq!(code(&refused), 21, "{}", stderr(&refused));
+    assert!(!registration.exists());
+    assert_eq!(fs::read(&private_marker).unwrap(), b"owned profile data");
+    fs::remove_file(&data).unwrap();
+    fs::rename(&detached, &data).unwrap();
+
+    let refreshed = refresh();
+    assert_eq!(code(&refreshed), 0, "{}", stderr(&refreshed));
+    assert_eq!(PathBuf::from(receipt()), original);
+    assert_eq!(
+        fs::read(original.join("Contents/Resources/icon.icns")).unwrap(),
+        legacy_icon,
+        "stored badge must survive legacy refresh"
+    );
+    let registered_script = original.join("Contents/MacOS/launcher");
+    let correct_script = fs::read(&registered_script).unwrap();
+    // Simulate a prior install pinned to a now-moved executable; the dormant
+    // bundle still belongs to this profile and keeps its identity/badge.
+    fs::write(&registered_script, "#!/bin/sh\nexit 127\n").unwrap();
+    let repinned = refresh();
+    assert_eq!(code(&repinned), 0, "{}", stderr(&repinned));
+    assert_eq!(fs::read(registered_script).unwrap(), correct_script);
+    assert_eq!(
+        fs::read(legacy.join("Contents/MacOS/launcher")).unwrap(),
+        original_legacy
+    );
+    assert_eq!(fs::read(private_marker).unwrap(), b"owned profile data");
+    assert_eq!(fs::read(profile_index).unwrap(), before);
+}

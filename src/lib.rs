@@ -1889,6 +1889,62 @@ pub fn windows_launcher(recipe: &Recipe, profile: &str) -> String {
         recipe.name, profile, recipe.id, profile)
 }
 
+/// Refreshes a registered macOS profile's launcher without recreating the
+/// profile or adopting an unowned pre-registration wrapper.
+#[cfg(target_os = "macos")]
+pub fn refresh_macos_wrapper(base: &Path, app: &str, profile: &str) -> Result<PathBuf, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let missing = || invalid("profile", 0, format!("no profile {app}/{profile}"));
+    let key = (app.to_owned(), profile.to_owned());
+    // Do not create a store lock in an unregistered or mistyped store. The
+    // second read after the lock protects against a concurrent removal.
+    if !load_store(base)?.contains_key(&key) {
+        return Err(missing());
+    }
+    let _lock = StoreLock::acquire(base)?;
+    let entry = load_store(base)?.remove(&key).ok_or_else(missing)?;
+    let recipe = find_recipe(app)?;
+    if recipe.status == Status::Unsupported {
+        return Err(Failure::AppUnsupported {
+            app: app.to_owned(),
+            reason: recipe.reason.clone(),
+        });
+    }
+    let dir = profile_dir(base, app, profile);
+    // A registration is attached only to real data managed by this store.
+    // Do not create a missing profile or follow an external data-root link.
+    let expected = fs::canonicalize(base).map(|store| profile_dir(&store, app, profile));
+    if !matches!((fs::canonicalize(&dir), expected), (Ok(actual), Ok(expected)) if actual == expected)
+        || !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir())
+        || !fs::symlink_metadata(dir.join("data")).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(Failure::IsolationBreachRisk {
+            path: dir,
+            why: "expected a real profile and data directory in this store".into(),
+        });
+    }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
+    let pids = locked_pids(base, app, profile);
+    if !pids.is_empty() {
+        return Err(Failure::ProfileLocked { profile: dir, pids });
+    }
+    let badge = entry
+        .badge
+        .as_deref()
+        .and_then(badge_colour)
+        .unwrap_or(DEFAULT_BADGE);
+    platform::refresh_wrapper(base, &dir, &recipe, profile, badge)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn refresh_macos_wrapper(_base: &Path, app: &str, _profile: &str) -> Result<PathBuf, Failure> {
+    Err(Failure::AppUnsupported {
+        app: app.to_owned(),
+        reason: "wrapper-refresh is only available on macOS".into(),
+    })
+}
+
 pub fn write_launcher(
     base: &Path,
     recipe: &Recipe,

@@ -87,6 +87,10 @@ On macOS, `add` rolls back the profile and store with `31` when a wrapper
 cannot be published after the profile is committed. It does not overwrite an
 occupied bundle location. Removal cleans up only a bundle whose saved
 registration and owner record agree with that specific store and profile;
-legacy bundles are left alone because their store cannot be verified.
+legacy bundles are left alone because their store cannot be verified. On an
+existing macOS profile, `wrapper-refresh` creates a separately owned wrapper
+for a legacy installation or replaces only the executable of an owned wrapper
+in place. A busy profile, symlinked data root, or foreign/stale ownership
+receipt is refused. It does not rewrite the profile catalog or its data.
 
 All planned SEP-010 through SEP-043 items are implemented; the remaining gaps are evidence gaps, not missing commands: the SEP-014 window stamper matches windows whose owning PID is in the profile's job object, so a shell-activated MSIX process that leaves the job is not matched by command line yet, and the tray UI's idle RSS target needs measuring on a desktop session. `separately tray` exits `11` without a tray host (no macOS menu bar, Win32 shell failure, or Linux session bus / StatusNotifierWatcher) and its Launch, Purge and Create actions call the same core functions as the CLI.

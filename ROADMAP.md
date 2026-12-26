@@ -141,8 +141,10 @@ A release tag requires the CI/schema, canary, real-app E2E, OS artifact, and phy
   and their bundle identities do not collide between same-named profiles in
   different stores. Removal verifies the owned bundle; an occupied path is
   never overwritten. A moved CLI fails closed rather than invoking a
-  same-named executable from `PATH`. Exact native wrapper launch and distinct
-  Finder/Dock identities remain gates.
+  same-named executable from `PATH`. `wrapper-refresh` repairs moved paths
+  in place or installs a new owned wrapper for a legacy profile without
+  recreating the profile. Exact native wrapper launch and distinct Finder/Dock
+  identities remain gates.
   See [release checklist](docs/release-checklist.md) for the platform evidence
   required before tagging.
 

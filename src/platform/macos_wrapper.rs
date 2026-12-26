@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -97,8 +97,12 @@ impl Wrapper {
 
     fn script(&self, executable: &Path, recipes: &Path) -> io::Result<String> {
         Ok(format!(
-            "#!/bin/sh\nexe={}\nif [ ! -x \"$exe\" ]; then\n  printf '%s\\n' 'Separately moved; run the profile from the installed CLI.' >&2\n  exit 127\nfi\nSEPARATELY_HOME={}\nSEPARATELY_RECIPES_DIR={}\nexport SEPARATELY_HOME SEPARATELY_RECIPES_DIR\nexec \"$exe\" run {} {}\n",
+            "#!/bin/sh\nexe={}\nif [ ! -x \"$exe\" ]; then\n  printf '%s\\n' {} >&2\n  exit 127\nfi\nSEPARATELY_HOME={}\nSEPARATELY_RECIPES_DIR={}\nexport SEPARATELY_HOME SEPARATELY_RECIPES_DIR\nexec \"$exe\" run {} {}\n",
             sh_quote(path_text(executable)?),
+            sh_quote(&format!(
+                "Separately moved; run from your intended store: separately wrapper-refresh {} {}",
+                self.app, self.profile
+            )),
             sh_quote(path_text(&self.base)?),
             sh_quote(path_text(recipes)?),
             sh_quote(&self.app),
@@ -161,7 +165,6 @@ impl Wrapper {
                 .write(true)
                 .create_new(true)
                 .open(dir.join(REGISTRATION))?;
-            use std::io::Write;
             let result = receipt
                 .write_all(path.as_bytes())
                 .and_then(|()| fs::write(contents.join("Info.plist"), plist));
@@ -172,6 +175,52 @@ impl Wrapper {
         })();
         if let Err(error) = result {
             let _ = fs::remove_dir_all(&wrapper);
+            return Err(error);
+        }
+        Ok(wrapper)
+    }
+
+    /// Install a new bundle for a legacy profile, or atomically replace only
+    /// the executable of an already owned bundle. An unknown receipt is not
+    /// permission to create a second launcher or alter a foreign bundle.
+    pub(super) fn refresh(
+        &self,
+        dir: &Path,
+        apps: &Path,
+        name: &str,
+        executable: &Path,
+        recipes: &Path,
+        icon: &[u8],
+    ) -> io::Result<PathBuf> {
+        match fs::symlink_metadata(dir.join(REGISTRATION)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.install(dir, apps, name, executable, recipes, icon);
+            }
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        let script = self.script(executable, recipes)?;
+        let wrapper = self.registered_path(dir)?;
+        let executables = wrapper.join("Contents/MacOS");
+        let launcher = executables.join("launcher");
+        let pending = executables.join(format!(".launcher-refresh-{}", std::process::id()));
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&pending)?;
+        let result = (|| {
+            file.write_all(script.as_bytes())?;
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            file.sync_all()?;
+            if self.registered_path(dir)? != wrapper {
+                return Err(bad_input("wrapper registration changed during refresh"));
+            }
+            // Same-directory rename: Finder sees the old executable or the
+            // complete replacement, never a truncated/incomplete script.
+            fs::rename(&pending, &launcher)
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(&pending);
             return Err(error);
         }
         Ok(wrapper)
@@ -360,6 +409,83 @@ mod tests {
         assert!(!a_app.exists());
         assert!(b_app.exists());
         assert!(!a.join(REGISTRATION).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refresh_upgrades_legacy_without_clobbering_it_and_rebinds_only_owned_script() {
+        let root = fixture("refresh");
+        let base = root.join("store");
+        let apps = root.join("apps");
+        let dir = base.join("profiles/cursor/alpha");
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let sentinel = data.join("keep");
+        fs::write(&sentinel, "retained profile bytes").unwrap();
+        let store = base.join("profiles.json");
+        fs::write(&store, "unchanged profile catalog").unwrap();
+        let legacy = apps.join("Cursor (alpha).app");
+        fs::create_dir_all(&legacy).unwrap();
+        let legacy_file = legacy.join("launcher");
+        fs::write(&legacy_file, "unowned old launcher").unwrap();
+        let owner = Wrapper::new(&base, "cursor", "alpha").unwrap();
+        let primary = root.join("original installed CLI");
+        let current = root.join("updated CLI's path");
+        for (binary, contents) in [(&primary, "original"), (&current, "updated")] {
+            fs::write(
+                binary,
+                format!("#!/bin/sh\nprintf '%s\\n' {}\n", sh_quote(contents)),
+            )
+            .unwrap();
+            fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let refresh = |exe: &Path, changed_apps: &Path| {
+            owner.refresh(&dir, changed_apps, "Cursor", exe, &root, b"original icon")
+        };
+        let wrapper = refresh(&primary, &apps).unwrap();
+        assert_ne!(wrapper, legacy);
+        let path = wrapper.join("Contents/MacOS/launcher");
+        let plist = wrapper.join("Contents/Info.plist");
+        let icon = wrapper.join("Contents/Resources/icon.icns");
+        let original_plist = fs::read(&plist).unwrap();
+        assert_eq!(Command::new(&path).output().unwrap().stdout, b"original\n");
+        fs::remove_file(&primary).unwrap();
+        assert_eq!(
+            Command::new(&path).output().unwrap().status.code(),
+            Some(127)
+        );
+        let unused_apps = root.join("do-not-move-the-bundle");
+        assert_eq!(refresh(&current, &unused_apps).unwrap(), wrapper);
+        assert!(!unused_apps.exists());
+        assert_eq!(Command::new(&path).output().unwrap().stdout, b"updated\n");
+        assert_eq!(fs::read(plist).unwrap(), original_plist);
+        assert_eq!(fs::read(icon).unwrap(), b"original icon");
+        assert_eq!(fs::read(&legacy_file).unwrap(), b"unowned old launcher");
+        assert_eq!(fs::read(store).unwrap(), b"unchanged profile catalog");
+        assert_eq!(fs::read(sentinel).unwrap(), b"retained profile bytes");
+
+        let updated = fs::read(&path).unwrap();
+        fs::write(wrapper.join(OWNER), "other profile").unwrap();
+        assert!(refresh(&primary, &apps).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            updated,
+            "a foreign bundle must not be rewritten"
+        );
+        fs::write(wrapper.join(OWNER), owner.ownership()).unwrap();
+
+        // Refuse a redirected executable and never touch its external bytes.
+        let replaced = root.join("external script");
+        fs::write(&replaced, "external bytes").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&replaced, &path).unwrap();
+        assert!(refresh(&current, &apps).is_err());
+        assert_eq!(fs::read(replaced).unwrap(), b"external bytes");
+        assert!(fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(legacy_file).unwrap(), b"unowned old launcher");
         fs::remove_dir_all(root).unwrap();
     }
 }

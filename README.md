@@ -62,10 +62,14 @@ layout, so pass the actual installed executable instead.
 
 New macOS profile wrappers remember their own store and recipe directory.
 `separately plan <app> <profile> --json` reports the registered wrapper path
-(or `null` when it cannot verify one). Legacy wrappers did not record which
-store owned them and are not automatically updated or deleted. Use
-`separately run <app> <profile>` with the intended store rather than relying on
-an old wrapper, or if the recorded CLI executable has moved.
+(or `null` when it cannot verify one). For a legacy profile or a moved
+Separately installation, close the profiled app and run
+`separately wrapper-refresh <app> <profile>` from the new executable with the
+intended store and recipe directory. It returns the usable wrapper path
+without removing the profile or changing account data. A legacy bundle never
+recorded its store, so it is left untouched: replace its pinned shortcut with
+the newly reported wrapper. Use `separately run <app> <profile>` if an old
+wrapper cannot be verified.
 
 On Linux, newly generated menu entries point to the Separately executable
 that created them, so a Cargo install does not require the desktop session to

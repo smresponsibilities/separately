@@ -44,6 +44,17 @@ pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) ->
     host::launcher_path(base, dir, recipe, profile)
 }
 
+#[cfg(target_os = "macos")]
+pub fn refresh_wrapper(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    host::refresh_wrapper(base, dir, recipe, profile, badge)
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn write_launcher(
     dir: &Path,

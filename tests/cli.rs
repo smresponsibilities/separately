@@ -53,6 +53,20 @@ fn link_dir(target: &Path, link: &Path) {
 #[cfg(not(any(unix, windows)))]
 fn link_dir(_target: &Path, _link: &Path) {}
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn wrapper_refresh_is_explicitly_macos_only_and_never_creates_a_store() {
+    let h = home("wrapper-only-macos");
+    let absent = h.join("not-a-store");
+    let result = call(&absent, &["wrapper-refresh", "cursor", "alpha"]);
+    assert_eq!(code(&result), 20, "{}", stderr(&result));
+    assert!(stderr(&result).contains("only available on macOS"));
+    assert!(
+        !absent.exists(),
+        "unsupported command touched the profile store"
+    );
+}
+
 #[test]
 fn readding_unregistered_profile_preserves_retained_data_and_store() {
     let h = home("retained-profile-no-overwrite");
