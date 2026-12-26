@@ -9,6 +9,7 @@ mod badge;
 mod docs;
 mod platform;
 mod probe;
+mod profile_template;
 mod recipes;
 mod tray;
 mod vscode;
@@ -61,6 +62,9 @@ pub enum Failure {
         path: PathBuf,
         why: String,
     },
+    RetainedProfile {
+        path: PathBuf,
+    },
     ProbeLeakDetected {
         leaked_paths: Vec<String>,
     },
@@ -88,7 +92,7 @@ impl Failure {
             Failure::InvalidInput { .. } => 12,
             Failure::StoreCorrupt { .. } => 13,
             Failure::AppUnsupported { .. } => 20,
-            Failure::IsolationBreachRisk { .. } => 21,
+            Failure::IsolationBreachRisk { .. } | Failure::RetainedProfile { .. } => 21,
             Failure::ProbeLeakDetected { .. } => 22,
             Failure::ProbeSingleInstanceCollapse { .. } => 23,
             Failure::ProbeInconclusive { .. } => 24,
@@ -105,6 +109,7 @@ impl Failure {
             Failure::StoreCorrupt { .. } => "STORE_CORRUPT",
             Failure::AppUnsupported { .. } => "APP_UNSUPPORTED",
             Failure::IsolationBreachRisk { .. } => "ISOLATION_BREACH_RISK",
+            Failure::RetainedProfile { .. } => "RETAINED_PROFILE",
             Failure::ProbeLeakDetected { .. } => "PROBE_LEAK_DETECTED",
             Failure::ProbeSingleInstanceCollapse { .. } => "PROBE_SINGLE_INSTANCE_COLLAPSE",
             Failure::ProbeInconclusive { .. } => "PROBE_INCONCLUSIVE",
@@ -135,6 +140,9 @@ impl Failure {
             }
             Failure::IsolationBreachRisk { .. } => {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
+            }
+            Failure::RetainedProfile { .. } => {
+                "choose a new name, or move the retained profile folder aside before re-adding".into()
             }
             Failure::ProbeLeakDetected { .. } => {
                 "add a flag or env override that moves the leaked paths inside {profile_dir}, then probe --verify again".into()
@@ -193,6 +201,11 @@ impl fmt::Display for Failure {
             }
             Failure::AppUnsupported { app, reason } => write!(f, "{app} is unsupported: {reason}"),
             Failure::IsolationBreachRisk { path, why } => write!(f, "{}: {why}", path.display()),
+            Failure::RetainedProfile { path } => write!(
+                f,
+                "{} already exists without a registration; nothing was changed",
+                path.display()
+            ),
             Failure::ProbeLeakDetected { leaked_paths } => {
                 write!(
                     f,
@@ -1416,6 +1429,28 @@ pub fn add_profile(
         ));
     }
     let dir = profile_dir(base, app, profile);
+    // A non-purge removal deliberately leaves data (and perhaps shared
+    // settings) behind. Creating a new profile must not overwrite it or
+    // silently reuse data without the original consent/link metadata.
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.is_file() => {
+            return Err(Failure::PartialSetupRolledBack {
+                // Preserve the existing typed failure for an ordinary blocking
+                // file, without staging anything or truncating that file.
+                step: "commit".into(),
+                source: format!("profile path is an existing file: {}", dir.display()),
+            });
+        }
+        Ok(_) => return Err(Failure::RetainedProfile { path: dir }),
+        Err(error) => {
+            return Err(Failure::PartialSetupRolledBack {
+                step: "inspect profile path".into(),
+                source: error.to_string(),
+            })
+        }
+    }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
     let parent = dir
         .parent()
         .map(Path::to_path_buf)
@@ -1449,16 +1484,6 @@ pub fn add_profile(
             source: f.to_string(),
         });
     }
-    if dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&dir) {
-            let _ = save_store(base, &previous);
-            let _ = fs::remove_dir_all(&stage);
-            return Err(Failure::PartialSetupRolledBack {
-                step: "commit".into(),
-                source: e.to_string(),
-            });
-        }
-    }
     if let Err(e) = fs::rename(&stage, &dir) {
         let _ = save_store(base, &previous);
         let _ = fs::remove_dir_all(&stage);
@@ -1467,7 +1492,7 @@ pub fn add_profile(
             source: e.to_string(),
         });
     }
-    if let Err(f) = platform::after_commit(&dir, &recipe, profile) {
+    if let Err(f) = platform::after_commit(base, &dir, &recipe, profile) {
         let _ = fs::remove_dir_all(&dir);
         let _ = save_store(base, &previous);
         return Err(f);
@@ -1563,7 +1588,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
-    platform::remove_launcher(&dir, &recipe, profile);
+    platform::remove_launcher(base, &dir, &recipe, profile);
     if purge && fs::symlink_metadata(&dir).is_ok() {
         if let Err(e) = purge_dir(&dir) {
             let _ = save_store(base, &previous);
@@ -1726,12 +1751,7 @@ pub fn build_command(
                 checked: vec![],
             })?,
     };
-    let dir_text = dir.to_string_lossy();
-    let sep = std::path::MAIN_SEPARATOR;
-    let fill = |s: &str| {
-        s.replace("{profile_dir}/", &format!("{dir_text}{sep}"))
-            .replace("{profile_dir}", &dir_text)
-    };
+    let fill = |s: &str| profile_template::expand(s, &dir);
     let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         args.push(format!("--class=separately-{}-{}", recipe.id, profile));
@@ -1869,6 +1889,62 @@ pub fn windows_launcher(recipe: &Recipe, profile: &str) -> String {
         recipe.name, profile, recipe.id, profile)
 }
 
+/// Refreshes a registered macOS profile's launcher without recreating the
+/// profile or adopting an unowned pre-registration wrapper.
+#[cfg(target_os = "macos")]
+pub fn refresh_macos_wrapper(base: &Path, app: &str, profile: &str) -> Result<PathBuf, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let missing = || invalid("profile", 0, format!("no profile {app}/{profile}"));
+    let key = (app.to_owned(), profile.to_owned());
+    // Do not create a store lock in an unregistered or mistyped store. The
+    // second read after the lock protects against a concurrent removal.
+    if !load_store(base)?.contains_key(&key) {
+        return Err(missing());
+    }
+    let _lock = StoreLock::acquire(base)?;
+    let entry = load_store(base)?.remove(&key).ok_or_else(missing)?;
+    let recipe = find_recipe(app)?;
+    if recipe.status == Status::Unsupported {
+        return Err(Failure::AppUnsupported {
+            app: app.to_owned(),
+            reason: recipe.reason.clone(),
+        });
+    }
+    let dir = profile_dir(base, app, profile);
+    // A registration is attached only to real data managed by this store.
+    // Do not create a missing profile or follow an external data-root link.
+    let expected = fs::canonicalize(base).map(|store| profile_dir(&store, app, profile));
+    if !matches!((fs::canonicalize(&dir), expected), (Ok(actual), Ok(expected)) if actual == expected)
+        || !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir())
+        || !fs::symlink_metadata(dir.join("data")).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(Failure::IsolationBreachRisk {
+            path: dir,
+            why: "expected a real profile and data directory in this store".into(),
+        });
+    }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
+    let pids = locked_pids(base, app, profile);
+    if !pids.is_empty() {
+        return Err(Failure::ProfileLocked { profile: dir, pids });
+    }
+    let badge = entry
+        .badge
+        .as_deref()
+        .and_then(badge_colour)
+        .unwrap_or(DEFAULT_BADGE);
+    platform::refresh_wrapper(base, &dir, &recipe, profile, badge)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn refresh_macos_wrapper(_base: &Path, app: &str, _profile: &str) -> Result<PathBuf, Failure> {
+    Err(Failure::AppUnsupported {
+        app: app.to_owned(),
+        reason: "wrapper-refresh is only available on macOS".into(),
+    })
+}
+
 pub fn write_launcher(
     base: &Path,
     recipe: &Recipe,
@@ -1876,10 +1952,25 @@ pub fn write_launcher(
     badge: Option<&str>,
 ) -> Result<PathBuf, Failure> {
     let dir = profile_dir(base, &recipe.id, profile);
-    write_launcher_into(&dir, recipe, profile, badge).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "launcher".into(),
-        source: e.to_string(),
-    })
+    let path = write_launcher_into(&dir, recipe, profile, badge).map_err(|e| {
+        Failure::PartialSetupRolledBack {
+            step: "launcher".into(),
+            source: e.to_string(),
+        }
+    })?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = path;
+        platform::after_commit(base, &dir, recipe, profile)?;
+        platform::launcher_path(base, &dir, recipe, profile).ok_or_else(|| {
+            Failure::PartialSetupRolledBack {
+                step: "read macOS wrapper registration".into(),
+                source: "wrapper receipt is missing".into(),
+            }
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(path)
 }
 
 fn write_launcher_into(
@@ -1894,14 +1985,15 @@ fn write_launcher_into(
     let rgb = badge.and_then(badge_colour).unwrap_or(DEFAULT_BADGE);
     let ico = dir.join("icon.ico");
     fs::write(&ico, badged_ico(rgb))?;
-    let p = platform::write_launcher(dir, recipe, profile, &ico)?;
     #[cfg(target_os = "macos")]
     {
-        let resources = p.join("Contents").join("Resources");
-        fs::create_dir_all(&resources)?;
-        fs::write(resources.join("icon.icns"), badged_icns(rgb))?;
+        let _ = profile;
+        let icns = dir.join("icon.icns");
+        fs::write(&icns, badged_icns(rgb))?;
+        Ok(icns)
     }
-    Ok(p)
+    #[cfg(not(target_os = "macos"))]
+    platform::write_launcher(dir, recipe, profile, &ico)
 }
 
 fn stage_profile(
@@ -2139,8 +2231,10 @@ pub fn plan_json(
     #[cfg(target_os = "macos")]
     let wrapper = {
         let dir = profile_dir(base, &recipe.id, profile);
-        let path = platform::launcher_path(&dir, recipe, profile);
-        format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy()))
+        match platform::launcher_path(base, &dir, recipe, profile) {
+            Some(path) => format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy())),
+            None => ",\"wrapper\":null".to_owned(),
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let wrapper = String::new();

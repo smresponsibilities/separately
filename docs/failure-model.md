@@ -54,6 +54,10 @@ impl Failure {
 
 - **No silent degradation of isolation.** If a recipe requires `bwrap` and `bwrap` fails — for example Ubuntu's AppArmor restricting unprivileged user namespaces — abort with `11`. Launching the bare app would open the primary account and leak its session.
 - **Transactional `add` and `remove`.** Stage profile folders and icons in a temp directory, validate, then commit `profiles.json` through an atomic rename. Any error deletes the staged tree, so no half-broken shortcut or zombie entry survives.
+- **Retained data must not be overwritten.** After non-purge removal,
+  `add` refuses an existing unregistered profile directory or link with
+  `21 RETAINED_PROFILE` before staging. Choose a different name or archive the
+  retained folder first. A regular blocking file still returns exit `31`.
 - **Bounded `--purge`.** Canonicalize before deleting, then assert the path is strictly nested under `separately_data_root/profiles/<app>/<profile>/` and is never `$HOME`, `%APPDATA%`, or a symlink resolving outside the managed root.
 - **Crash and orphan hygiene.** `--die-with-parent` for `bwrap`, Job Objects (or process-handle waits) for the Windows stamper, lifecycle-bound `xdg-dbus-proxy`. Killing a profile or crashing `separately` leaves no ghost processes.
 - **Upstream drift.** When an app moves its executable (Squirrel/MSIX versioned paths such as `app-1.0.9xxx`), catch the stale cached path on launch, re-run the locator once, update the cache, and only fail with `10` if re-discovery also misses.
@@ -78,5 +82,15 @@ Since SEP-001/SEP-002/SEP-003:
 - `remove --purge` canonicalizes both the target and the managed `profiles` root (so Windows `\\?\` prefixes compare equal), refuses a target that resolves outside the root with `21`, and refuses while the profile's `lock` names a live PID with `30`. There is no override on purge: it deletes a link by unlinking it and a directory only after the root check, and `remove` without `--purge` drops the entry while leaving external targets alone.
 - `run` refuses a missing binary with `10` (listing the paths it checked, `--binary-path` overrides), the sandbox without Linux with `11`, `--stamp-windows` without Windows with `11`, and holds the profile `lock` for the child's lifetime. `run --sandbox` on Linux fails closed with `11` when the `bwrap`/`xdg-dbus-proxy` preflight fails.
 - `add` registers the Windows AppUserModelId key after commit and rolls the profile dir and store back with `31` if it cannot; `remove` deletes it. `resolve_executable` refuses a macOS bundle that carries `Contents/_MASReceipt/receipt` with `20` (including a `--binary-path` override), because its container ignores an isolated data dir. VS Code starts are refused with `11` when `VSCODE_PORTABLE`, `VSCODE_APPDATA`, or `VSCODE_DEV` is set, or when a portable-mode `data`/`code-portable-data` marker exists beside the resolved executable; the refusal leaves portable data untouched.
+
+On macOS, `add` rolls back the profile and store with `31` when a wrapper
+cannot be published after the profile is committed. It does not overwrite an
+occupied bundle location. Removal cleans up only a bundle whose saved
+registration and owner record agree with that specific store and profile;
+legacy bundles are left alone because their store cannot be verified. On an
+existing macOS profile, `wrapper-refresh` creates a separately owned wrapper
+for a legacy installation or replaces only the executable of an owned wrapper
+in place. A busy profile, symlinked data root, or foreign/stale ownership
+receipt is refused. It does not rewrite the profile catalog or its data.
 
 All planned SEP-010 through SEP-043 items are implemented; the remaining gaps are evidence gaps, not missing commands: the SEP-014 window stamper matches windows whose owning PID is in the profile's job object, so a shell-activated MSIX process that leaves the job is not matched by command line yet, and the tray UI's idle RSS target needs measuring on a desktop session. `separately tray` exits `11` without a tray host (no macOS menu bar, Win32 shell failure, or Linux session bus / StatusNotifierWatcher) and its Launch, Purge and Create actions call the same core functions as the CLI.

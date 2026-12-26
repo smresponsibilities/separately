@@ -53,6 +53,75 @@ fn link_dir(target: &Path, link: &Path) {
 #[cfg(not(any(unix, windows)))]
 fn link_dir(_target: &Path, _link: &Path) {}
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn wrapper_refresh_is_explicitly_macos_only_and_never_creates_a_store() {
+    let h = home("wrapper-only-macos");
+    let absent = h.join("not-a-store");
+    let result = call(&absent, &["wrapper-refresh", "cursor", "alpha"]);
+    assert_eq!(code(&result), 20, "{}", stderr(&result));
+    assert!(stderr(&result).contains("only available on macOS"));
+    assert!(
+        !absent.exists(),
+        "unsupported command touched the profile store"
+    );
+}
+
+#[test]
+fn readding_unregistered_profile_preserves_retained_data_and_store() {
+    let h = home("retained-profile-no-overwrite");
+    let name = format!("retained-{}", std::process::id());
+    let add = call(&h, &["add", "cursor", &name]);
+    assert_eq!(code(&add), 0, "{}", stderr(&add));
+    let dir = h.join("profiles/cursor").join(&name);
+    let retained = dir.join("data/account-state");
+    std::fs::write(&retained, b"retained profile bytes").unwrap();
+    let remove = call(&h, &["remove", "cursor", &name]);
+    assert_eq!(code(&remove), 0, "{}", stderr(&remove));
+    let before = std::fs::read(h.join("profiles.json")).unwrap();
+
+    let add = call(&h, &["add", "cursor", &name]);
+    assert_eq!(code(&add), 21, "{}", stderr(&add));
+    assert!(
+        stderr(&add).contains("choose a new name"),
+        "{}",
+        stderr(&add)
+    );
+    assert_eq!(std::fs::read(&retained).unwrap(), b"retained profile bytes");
+    assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), before);
+    assert_eq!(std::fs::read_dir(dir.parent().unwrap()).unwrap().count(), 1);
+
+    let archive = h.join("retained-archive");
+    std::fs::rename(&dir, &archive).unwrap();
+    let add = call(&h, &["add", "cursor", &name]);
+    assert_eq!(code(&add), 0, "{}", stderr(&add));
+    assert!(
+        !retained.exists(),
+        "a newly registered profile must start fresh"
+    );
+    let remove = call(&h, &["remove", "cursor", &name, "--purge"]);
+    assert_eq!(code(&remove), 0, "{}", stderr(&remove));
+    assert_eq!(
+        std::fs::read(archive.join("data/account-state")).unwrap(),
+        b"retained profile bytes"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn add_refuses_a_dangling_profile_link_without_replacing_it() {
+    let h = home("retained-profile-dangling");
+    let parent = h.join("profiles/cursor");
+    std::fs::create_dir_all(&parent).unwrap();
+    let path = parent.join("linked");
+    let target = h.join("missing");
+    link_dir(&target, &path);
+    let out = call(&h, &["add", "cursor", "linked"]);
+    assert_eq!(code(&out), 21, "{}", stderr(&out));
+    assert_eq!(std::fs::read_link(path).unwrap(), target);
+    assert!(!h.join("profiles.json").exists());
+}
+
 #[test]
 fn usage_without_args_exits_2() {
     let h = home("usage");

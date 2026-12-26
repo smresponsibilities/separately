@@ -10,8 +10,12 @@ mod linux;
 mod linux_tray;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_resolver;
 #[cfg(target_os = "macos")]
 mod macos_tray;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_wrapper;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
@@ -36,10 +40,22 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
 
 /// Where the macOS wrapper `.app` for this profile lives.
 #[cfg(target_os = "macos")]
-pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    host::launcher_path(dir, recipe, profile)
+pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
+    host::launcher_path(base, dir, recipe, profile)
 }
 
+#[cfg(target_os = "macos")]
+pub fn refresh_wrapper(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    host::refresh_wrapper(base, dir, recipe, profile, badge)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn write_launcher(
     dir: &Path,
     recipe: &Recipe,
@@ -49,12 +65,23 @@ pub fn write_launcher(
     host::write_launcher(dir, recipe, profile, icon)
 }
 
-pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
+pub fn remove_launcher(_base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
+    #[cfg(target_os = "macos")]
+    host::remove_launcher(_base, dir, recipe, profile);
+    #[cfg(not(target_os = "macos"))]
     host::remove_launcher(dir, recipe, profile);
 }
 
 /// Post-commit registration (an AppUserModelId key on Windows).
-pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
+pub fn after_commit(
+    _base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+) -> Result<(), Failure> {
+    #[cfg(target_os = "macos")]
+    return host::after_commit(_base, dir, recipe, profile);
+    #[cfg(not(target_os = "macos"))]
     host::after_commit(dir, recipe, profile)
 }
 

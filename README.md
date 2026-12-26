@@ -6,7 +6,7 @@ Separately is a CLI-first profile launcher: it launches the installed binary wit
 
 Play/project page: https://shivammahajan.com/separately/
 
-## Status (v0.0.1, in development)
+## Status (latest release: [v0.3.0](https://github.com/smresponsibilities/separately/releases/tag/v0.3.0))
 
 | OS | Launcher | Status |
 |---|---|---|
@@ -48,11 +48,28 @@ StatusNotifierWatcher host (KDE Plasma, XFCE, or a GNOME AppIndicator extension)
 
 Profiles live under the OS data dir (`$XDG_DATA_HOME/separately`, `%APPDATA%\separately`, `~/Library/Application Support/separately`; override with `SEPARATELY_HOME`).
 
+`remove` without `--purge` unregisters a profile but keeps its files. A later
+`add` using that same app and profile name refuses to overwrite the retained
+folder. Choose a new profile name, or first move the retained folder to a
+location you want to keep. Use `remove --purge` only when you intend to delete
+a still-registered profile's files.
+
 **VS Code:** Choose a non-portable installation and start from a shell without
 `VSCODE_APPDATA`, `VSCODE_PORTABLE`, or `VSCODE_DEV`. These can override its
 per-profile data argument. Standard portable archives and app bundles are refused
 without modifying them; custom forwarding wrappers may hide the actual installation
 layout, so pass the actual installed executable instead.
+
+New macOS profile wrappers remember their own store and recipe directory.
+`separately plan <app> <profile> --json` reports the registered wrapper path
+(or `null` when it cannot verify one). For a legacy profile or a moved
+Separately installation, close the profiled app and run
+`separately wrapper-refresh <app> <profile>` from the new executable with the
+intended store and recipe directory. It returns the usable wrapper path
+without removing the profile or changing account data. A legacy bundle never
+recorded its store, so it is left untouched: replace its pinned shortcut with
+the newly reported wrapper. Use `separately run <app> <profile>` if an old
+wrapper cannot be verified.
 
 On Linux, newly generated menu entries point to the Separately executable
 that created them, so a Cargo install does not require the desktop session to

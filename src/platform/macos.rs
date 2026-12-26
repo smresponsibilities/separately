@@ -1,6 +1,5 @@
 use crate::{Failure, Recipe};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub struct JobState;
@@ -19,75 +18,14 @@ pub fn watch_windows(_state: &JobState, _aumid: &str, _icon: &Path) -> Option<su
     None
 }
 
-fn leaf(exe: &str) -> String {
-    Path::new(exe)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| exe.to_string())
-}
-
 pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
-    let mut checked = vec![];
-    let mut probe = |p: PathBuf| -> Option<PathBuf> {
-        checked.push(p.clone());
-        if p.is_file() {
-            Some(p)
-        } else {
-            None
-        }
-    };
-    let exes: Vec<String> = recipe.executables.get("macos").cloned().unwrap_or_default();
-    for pattern in recipe.detect.get("macos").into_iter().flatten() {
-        let base = PathBuf::from(pattern);
-        if base.extension().map(|e| e == "app").unwrap_or(false) {
-            for exe in &exes {
-                let candidate = base.join("Contents").join("MacOS").join(leaf(exe));
-                if let Some(hit) = probe(candidate) {
-                    return (Some(hit), checked);
-                }
-            }
-            continue;
-        }
-        if base.extension().is_some() {
-            if let Some(hit) = probe(base) {
-                return (Some(hit), checked);
-            }
-            continue;
-        }
-        for exe in &exes {
-            let candidate = base.join("Contents").join("MacOS").join(leaf(exe));
-            if let Some(hit) = probe(candidate) {
-                return (Some(hit), checked);
-            }
-        }
-    }
-    for exe in &exes {
-        if let Some(hit) = probe(PathBuf::from(exe)) {
-            return (Some(hit), checked);
-        }
-    }
-    let mut roots = vec![PathBuf::from("/Applications")];
-    if let Ok(home) = std::env::var("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
-    }
-    for root in roots {
-        let app = root.join(format!("{}.app", recipe.name));
-        for exe in &exes {
-            if let Some(hit) = probe(app.join("Contents").join("MacOS").join(leaf(exe))) {
-                return (Some(hit), checked);
-            }
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for exe in &exes {
-            for dir in std::env::split_paths(&paths) {
-                if let Some(hit) = probe(dir.join(leaf(exe))) {
-                    return (Some(hit), checked);
-                }
-            }
-        }
-    }
-    (None, checked)
+    let user_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+    super::macos_resolver::resolve_in(
+        recipe,
+        user_apps.as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        |p| p.is_file(),
+    )
 }
 
 /// The Mac App Store sandbox guard: a bundle carrying Contents/_MASReceipt
@@ -129,53 +67,66 @@ pub fn apps_dir() -> PathBuf {
         .join("Separately")
 }
 
-pub fn launcher_path(_dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    apps_dir().join(format!("{} ({}).app", recipe.name, profile))
+pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
+    super::macos_wrapper::Wrapper::new(base, &recipe.id, profile)
+        .ok()?
+        .registered_path(dir)
+        .ok()
 }
 
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
+    if let Ok(wrapper) = super::macos_wrapper::Wrapper::new(base, &recipe.id, profile) {
+        wrapper.remove(dir);
+    }
 }
 
-fn plist(recipe: &Recipe, profile: &str) -> String {
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleName</key><string>{} ({})</string><key>CFBundleIdentifier</key><string>com.smresponsibilities.separately.{}.{}</string><key>CFBundleExecutable</key><string>launcher</string><key>CFBundleIconFile</key><string>icon</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n",
-        recipe.name, profile, recipe.id, profile)
-}
-
-pub fn write_launcher(
-    _dir: &Path,
+pub fn after_commit(
+    base: &Path,
+    dir: &Path,
     recipe: &Recipe,
     profile: &str,
-    _icon: &Path,
-) -> std::io::Result<PathBuf> {
-    let app = launcher_path(_dir, recipe, profile);
-    let contents = app.join("Contents");
-    fs::create_dir_all(contents.join("MacOS"))?;
-    fs::create_dir_all(contents.join("Resources"))?;
-    fs::write(contents.join("Info.plist"), plist(recipe, profile))?;
-    let launcher = contents.join("MacOS").join("launcher");
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "separately".to_string());
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nexe={}\nif [ ! -x \"$exe\" ]; then\n  exe=$(command -v separately) || exit 127\nfi\nexec \"$exe\" run {} {}\n",
-            sh_quote(&exe),
-            sh_quote(&recipe.id),
-            sh_quote(profile)
-        ),
-    )?;
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
-    Ok(app)
+) -> Result<(), Failure> {
+    let result = (|| {
+        let wrapper = super::macos_wrapper::Wrapper::new(base, &recipe.id, profile)?;
+        wrapper.install(
+            dir,
+            &apps_dir(),
+            &recipe.name,
+            &std::env::current_exe()?,
+            &std::path::absolute(crate::local_recipes_dir())?,
+            &fs::read(dir.join("icon.icns"))?,
+        )
+    })();
+    result
+        .map(|_| ())
+        .map_err(|error| Failure::PartialSetupRolledBack {
+            step: "macOS wrapper registration".into(),
+            source: error.to_string(),
+        })
 }
 
-pub fn remove_launcher(_dir: &Path, recipe: &Recipe, profile: &str) {
-    let _ = fs::remove_dir_all(launcher_path(_dir, recipe, profile));
-}
-
-pub fn after_commit(_dir: &Path, _recipe: &Recipe, _profile: &str) -> Result<(), Failure> {
-    Ok(())
+pub fn refresh_wrapper(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    let result = (|| {
+        let wrapper = super::macos_wrapper::Wrapper::new(base, &recipe.id, profile)?;
+        wrapper.refresh(
+            dir,
+            &apps_dir(),
+            &recipe.name,
+            &std::env::current_exe()?,
+            &std::path::absolute(crate::local_recipes_dir())?,
+            &crate::badged_icns(badge),
+        )
+    })();
+    result.map_err(|error| Failure::PartialSetupRolledBack {
+        step: "macOS wrapper refresh".into(),
+        source: error.to_string(),
+    })
 }
 
 pub fn preflight() -> Result<(), Failure> {

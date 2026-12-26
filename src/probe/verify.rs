@@ -492,10 +492,7 @@ fn terminate_group(pid: u32, _force: bool) {
 fn terminate_group(_pid: u32, _force: bool) {}
 
 fn fill_profile(text: &str, profile_dir: &Path) -> String {
-    let dir = profile_dir.to_string_lossy();
-    let sep = std::path::MAIN_SEPARATOR;
-    text.replace("{profile_dir}/", &format!("{dir}{sep}"))
-        .replace("{profile_dir}", &dir)
+    crate::profile_template::expand(text, profile_dir)
 }
 
 #[cfg(target_os = "linux")]
