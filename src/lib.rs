@@ -1492,7 +1492,7 @@ pub fn add_profile(
             source: e.to_string(),
         });
     }
-    if let Err(f) = platform::after_commit(&dir, &recipe, profile) {
+    if let Err(f) = platform::after_commit(base, &dir, &recipe, profile) {
         let _ = fs::remove_dir_all(&dir);
         let _ = save_store(base, &previous);
         return Err(f);
@@ -1588,7 +1588,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
-    platform::remove_launcher(&dir, &recipe, profile);
+    platform::remove_launcher(base, &dir, &recipe, profile);
     if purge && fs::symlink_metadata(&dir).is_ok() {
         if let Err(e) = purge_dir(&dir) {
             let _ = save_store(base, &previous);
@@ -1896,10 +1896,25 @@ pub fn write_launcher(
     badge: Option<&str>,
 ) -> Result<PathBuf, Failure> {
     let dir = profile_dir(base, &recipe.id, profile);
-    write_launcher_into(&dir, recipe, profile, badge).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "launcher".into(),
-        source: e.to_string(),
-    })
+    let path = write_launcher_into(&dir, recipe, profile, badge).map_err(|e| {
+        Failure::PartialSetupRolledBack {
+            step: "launcher".into(),
+            source: e.to_string(),
+        }
+    })?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = path;
+        platform::after_commit(base, &dir, recipe, profile)?;
+        platform::launcher_path(base, &dir, recipe, profile).ok_or_else(|| {
+            Failure::PartialSetupRolledBack {
+                step: "read macOS wrapper registration".into(),
+                source: "wrapper receipt is missing".into(),
+            }
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(path)
 }
 
 fn write_launcher_into(
@@ -1914,14 +1929,15 @@ fn write_launcher_into(
     let rgb = badge.and_then(badge_colour).unwrap_or(DEFAULT_BADGE);
     let ico = dir.join("icon.ico");
     fs::write(&ico, badged_ico(rgb))?;
-    let p = platform::write_launcher(dir, recipe, profile, &ico)?;
     #[cfg(target_os = "macos")]
     {
-        let resources = p.join("Contents").join("Resources");
-        fs::create_dir_all(&resources)?;
-        fs::write(resources.join("icon.icns"), badged_icns(rgb))?;
+        let _ = profile;
+        let icns = dir.join("icon.icns");
+        fs::write(&icns, badged_icns(rgb))?;
+        Ok(icns)
     }
-    Ok(p)
+    #[cfg(not(target_os = "macos"))]
+    platform::write_launcher(dir, recipe, profile, &ico)
 }
 
 fn stage_profile(
@@ -2159,8 +2175,10 @@ pub fn plan_json(
     #[cfg(target_os = "macos")]
     let wrapper = {
         let dir = profile_dir(base, &recipe.id, profile);
-        let path = platform::launcher_path(&dir, recipe, profile);
-        format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy()))
+        match platform::launcher_path(base, &dir, recipe, profile) {
+            Some(path) => format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy())),
+            None => ",\"wrapper\":null".to_owned(),
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let wrapper = String::new();

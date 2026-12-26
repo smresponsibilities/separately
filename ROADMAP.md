@@ -137,8 +137,12 @@ A release tag requires the CI/schema, canary, real-app E2E, OS artifact, and phy
 - Existing fixture setup isolates the temporary macOS launcher directory, XDG
   data and APPDATA. Native Windows tests still create and remove test-owned
   HKCU AUMID registration keys. Do not call that a registry sandbox.
-- SEP-040 still needs exact native macOS wrapper evidence for the new
-  per-user app-bundle resolution and a separate real Dock identity check.
+- SEP-040: new macOS wrappers pin the creating store and recipe directory,
+  and their bundle identities do not collide between same-named profiles in
+  different stores. Removal verifies the owned bundle; an occupied path is
+  never overwritten. A moved CLI fails closed rather than invoking a
+  same-named executable from `PATH`. Exact native wrapper launch and distinct
+  Finder/Dock identities remain gates.
   See [release checklist](docs/release-checklist.md) for the platform evidence
   required before tagging.
 
@@ -160,7 +164,7 @@ Milestone 0 (`v0.0.1`) is closed: SEP-001 through SEP-005 are implemented and co
 | Windows isolation (SEP-011) | `add --proxy <url>` stored in `profiles.json` and injected as `HTTP_PROXY`/`HTTPS_PROXY`; `run` locks with its own pid and holds a kill-on-close job object, waiting for it to empty before unlocking |
 | Badged `.ico` (SEP-012) | pure-Rust 16/32/48/256 DIB `.ico` with a corner badge; `--badge` takes named colours or `#RRGGBB`; written into the staged profile dir |
 | Windows identity (SEP-013/014) | native `.lnk` via `IShellLinkW` + `IPropertyStore` (AUMID `Separately.<app>.<profile>`, relaunch command/name/icon) + `IPersistFile`, staged in `add` and removed by `remove`; `add` registers `HKCU\Software\Classes\AppUserModelId\Separately.<app>.<profile>` (DisplayName + IconUri) and `remove` deletes it; on Windows `run` starts an in-process window stamper (also forced by `--stamp-windows`, or opted into with `window_stamp: true` in a recipe): it polls the job object's PID list (`JobObjectBasicProcessIdList`), matches top-level windows by owning PID, stamps `PKEY_AppUserModel_ID` via `SHGetPropertyStoreForWindow` and `WM_SETICON` via `SendMessageTimeoutW`, and joins after the job object empties (so `DestroyIcon` only runs once every window is gone) — zero DLL injection. Pending a physical Windows 11 test against Claude Desktop MSIX: verify whether a shell-activated MSIX process stays in the job; add command-line window matching only if real-world testing shows it escapes |
-| macOS wrappers (SEP-040) | resolver: detect -> `/Applications/<Name>.app` -> `~/Applications/<Name>.app` -> `PATH`, `Contents/_MASReceipt/receipt` fails closed with `20`; pure-Rust `icns` (ic07..ic10 PNG chunks); wrapper `.app` under `~/Applications/Separately` (override `SEPARATELY_APPS_DIR`) with `com.smresponsibilities.separately.<app>.<profile>`, `icon.icns` and an executable launcher that embeds the current `separately` path with single-quote escaping and falls back to `command -v separately` when that path later moves, `plan --json` reports `wrapper` on macOS, removed by `remove`; `tests/macos.rs` runs `plutil -lint` on every wrapper and checks the receipt refusal |
+| macOS wrappers (SEP-040) | Resolves system and per-user bundles, refuses `_MASReceipt/receipt`, and writes an app with an isolated store identity, separate badge icon and a launcher pinned to the installed CLI and recipe directory. `plan --json` reports the verified wrapper or `null` for an older or missing wrapper. Native `plutil`, direct wrapper launch and Finder/Dock evidence are separate gates. |
 | Linux preflight (SEP-020) | `doctor` probes `bwrap`, `xdg-dbus-proxy` and `bwrap --ro-bind / / -- /bin/true`; a missing tool or restricted user namespaces is exit `11`, and `--sandbox` runs the same probe and fails closed before launching |
 | Linux isolation (SEP-021) | `bwrap`: read-only `/`, then `--tmpfs` masks for `/home`, `/root`, `/tmp`, `/run`, plus `--dev`, `--proc`, `--die-with-parent`, `--new-session`; a profile fake `$HOME` with matching `HOME`/`XDG_*` vars; Wayland/X11/dri binds only when present; golden argv test and a real `ENOENT` probe against a host path |
 | D-Bus proxy (SEP-022) | `xdg-dbus-proxy --filter --talk` for the desktop portals and notifications, started before the sandbox, readiness by socket connect, torn down and removed with the child |

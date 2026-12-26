@@ -83,4 +83,10 @@ Since SEP-001/SEP-002/SEP-003:
 - `run` refuses a missing binary with `10` (listing the paths it checked, `--binary-path` overrides), the sandbox without Linux with `11`, `--stamp-windows` without Windows with `11`, and holds the profile `lock` for the child's lifetime. `run --sandbox` on Linux fails closed with `11` when the `bwrap`/`xdg-dbus-proxy` preflight fails.
 - `add` registers the Windows AppUserModelId key after commit and rolls the profile dir and store back with `31` if it cannot; `remove` deletes it. `resolve_executable` refuses a macOS bundle that carries `Contents/_MASReceipt/receipt` with `20` (including a `--binary-path` override), because its container ignores an isolated data dir. VS Code starts are refused with `11` when `VSCODE_PORTABLE`, `VSCODE_APPDATA`, or `VSCODE_DEV` is set, or when a portable-mode `data`/`code-portable-data` marker exists beside the resolved executable; the refusal leaves portable data untouched.
 
+On macOS, `add` rolls back the profile and store with `31` when a wrapper
+cannot be published after the profile is committed. It does not overwrite an
+occupied bundle location. Removal cleans up only a bundle whose saved
+registration and owner record agree with that specific store and profile;
+legacy bundles are left alone because their store cannot be verified.
+
 All planned SEP-010 through SEP-043 items are implemented; the remaining gaps are evidence gaps, not missing commands: the SEP-014 window stamper matches windows whose owning PID is in the profile's job object, so a shell-activated MSIX process that leaves the job is not matched by command line yet, and the tray UI's idle RSS target needs measuring on a desktop session. `separately tray` exits `11` without a tray host (no macOS menu bar, Win32 shell failure, or Linux session bus / StatusNotifierWatcher) and its Launch, Purge and Create actions call the same core functions as the CLI.

@@ -35,6 +35,22 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+fn wrapper_for(apps: &Path, prefix: &str) -> PathBuf {
+    let mut paths = fs::read_dir(apps)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(prefix)
+        });
+    let path = paths.next().expect("an installed wrapper");
+    assert!(paths.next().is_none(), "multiple wrappers matched {prefix}");
+    path
+}
+
 #[test]
 fn wrapper_apps_are_valid_unique_and_removed() {
     let base = tmp("wrappers");
@@ -44,8 +60,8 @@ fn wrapper_apps_are_valid_unique_and_removed() {
     let b = call(&base, &apps, &["add", "cursor", "p2"]);
     assert_eq!(code(&b), 0, "{}", stderr(&b));
 
-    let p1 = apps.join("Cursor (p1).app");
-    let p2 = apps.join("Cursor (p2).app");
+    let p1 = wrapper_for(&apps, "cursor-p1-").canonicalize().unwrap();
+    let p2 = wrapper_for(&apps, "cursor-p2-").canonicalize().unwrap();
     for app in [&p1, &p2] {
         let plist = app.join("Contents").join("Info.plist");
         assert!(plist.is_file(), "{}", plist.display());
@@ -54,7 +70,8 @@ fn wrapper_apps_are_valid_unique_and_removed() {
         let launcher = app.join("Contents").join("MacOS").join("launcher");
         let script = fs::read_to_string(&launcher).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"), "{script}");
-        assert!(script.contains("command -v separately"), "{script}");
+        assert!(script.contains("SEPARATELY_HOME="), "{script}");
+        assert!(!script.contains("command -v separately"), "{script}");
         let mode = fs::metadata(&launcher).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "launcher is executable");
     }
@@ -80,9 +97,19 @@ fn wrapper_apps_are_valid_unique_and_removed() {
     let expected = format!(",\"wrapper\":\"{}\"", p1.display());
     assert!(json.contains(&expected), "{json}");
 
-    let removed = call(&base, &apps, &["remove", "cursor", "p1", "--purge"]);
+    // Cleanup follows the stored owned wrapper, not a parent's latest
+    // Application-directory override. A wrong path must not strand p1.
+    let different_apps = tmp("different-apps");
+    let unowned = different_apps.join(p1.file_name().unwrap());
+    fs::create_dir(&unowned).unwrap();
+    let removed = call(
+        &base,
+        &different_apps,
+        &["remove", "cursor", "p1", "--purge"],
+    );
     assert_eq!(code(&removed), 0, "{}", stderr(&removed));
     assert!(!p1.exists(), "the wrapper is removed with the profile");
+    assert!(unowned.exists(), "an unrelated directory was not removed");
     assert!(p2.exists(), "the other profile's wrapper stays");
     let gone = call(&base, &apps, &["remove", "cursor", "p2"]);
     assert_eq!(code(&gone), 0, "{}", stderr(&gone));
@@ -178,4 +205,77 @@ fn user_local_vscode_bundle_launch_uses_recipe_name_not_display_name() {
             .any(|x| x == format!("--extensions-dir={data}/extensions")),
         "{args}"
     );
+}
+
+#[test]
+fn duplicate_profile_names_in_distinct_stores_launch_their_own_data() {
+    let root = tmp("bound-root").canonicalize().unwrap();
+    let own = root.join("store one's ✓");
+    let other = root.join("store two");
+    let recipes = root.join("explicit recipe's location");
+    let apps = root.join("apps");
+    let home = root.join("home");
+    let marker = root.join("command-arguments");
+    fs::create_dir_all(&recipes).unwrap();
+    let bundle = format!("Wrapper Fixture {}.app", std::process::id());
+    let recipe = include_str!("../recipes/vscode.yaml")
+        .replace("Visual Studio Code.app", &bundle)
+        .replace("name: VS Code", "name: VS Code & Tools");
+    fs::write(recipes.join("vscode.yaml"), recipe).unwrap();
+    let macos = home
+        .join("Applications")
+        .join(bundle)
+        .join("Contents/MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    let exe = macos.join("Code");
+    fs::write(
+        &exe,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SEPARATELY_RECEIPT\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let add = |base: &Path| {
+        let result = bin()
+            .args(["add", "vscode", "alpha"])
+            .env("SEPARATELY_HOME", base)
+            .env("SEPARATELY_RECIPES_DIR", &recipes)
+            .env("SEPARATELY_APPS_DIR", &apps)
+            .output()
+            .unwrap();
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+        let registration =
+            fs::read_to_string(base.join("profiles/vscode/alpha/macos-wrapper.path")).unwrap();
+        PathBuf::from(registration)
+    };
+    let a = add(&own);
+    let b = add(&other);
+    assert_ne!(a, b, "same name in separate stores must not share a bundle");
+    assert!(a.is_dir() && b.is_dir());
+    let plist = fs::read_to_string(a.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("VS Code &amp; Tools"), "{plist}");
+    for (wrapper, expected, ambient) in [(&a, &own, &other), (&b, &other, &own)] {
+        let result = Command::new(wrapper.join("Contents/MacOS/launcher"))
+            .env("HOME", &home)
+            .env("SEPARATELY_HOME", ambient)
+            .env("SEPARATELY_RECIPES_DIR", root.join("wrong recipes"))
+            .env("SEPARATELY_RECEIPT", &marker)
+            .env("PATH", &root)
+            .env_remove("VSCODE_PORTABLE")
+            .env_remove("VSCODE_APPDATA")
+            .env_remove("VSCODE_DEV")
+            .output()
+            .unwrap();
+        assert_eq!(code(&result), 0, "{}", stderr(&result));
+        let args = fs::read_to_string(&marker).unwrap();
+        let data = args
+            .lines()
+            .find_map(|x| x.strip_prefix("--user-data-dir="))
+            .unwrap();
+        assert_eq!(
+            Path::new(data),
+            expected.join("profiles/vscode/alpha/data"),
+            "{args}"
+        );
+    }
 }

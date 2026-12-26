@@ -60,6 +60,13 @@ per-profile data argument. Standard portable archives and app bundles are refuse
 without modifying them; custom forwarding wrappers may hide the actual installation
 layout, so pass the actual installed executable instead.
 
+New macOS profile wrappers remember their own store and recipe directory.
+`separately plan <app> <profile> --json` reports the registered wrapper path
+(or `null` when it cannot verify one). Legacy wrappers did not record which
+store owned them and are not automatically updated or deleted. Use
+`separately run <app> <profile>` with the intended store rather than relying on
+an old wrapper, or if the recorded CLI executable has moved.
+
 On Linux, newly generated menu entries point to the Separately executable
 that created them, so a Cargo install does not require the desktop session to
 inherit your shell's `PATH`. In-place upgrades keep working at the same path.
