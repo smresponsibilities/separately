@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ const BETA: &str = "beta";
 const SHAREABLE_SETTINGS: &str = "User/settings.json";
 const SESSION_MARKER: &str = "User/globalStorage/separately-e2e-state.txt";
 static E2E_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static TEMP_TREE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write after each completed stage so a hosted failure leaves exact partial proof.
 #[derive(Default)]
@@ -71,9 +73,11 @@ impl TempTree {
         let root = PathBuf::from("/tmp");
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let root = std::env::temp_dir();
+        let seq = TEMP_TREE_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = root.join(format!(
-            "sv-e2e-{}-{}",
+            "sv-e2e-{}-{}-{}",
             std::process::id(),
+            seq,
             nonce % 1_000_000
         ));
         fs::create_dir_all(&path).expect("create E2E directory");

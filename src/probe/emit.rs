@@ -104,9 +104,14 @@ pub fn render_recipe_verified(
     out.push_str(&format!("  {os}: [{}]\n", inline_entry(&binary_path)));
     let args: Vec<String> = strategy.args.iter().map(|a| inline_entry(a)).collect();
     out.push_str(&format!("args: [{}]\n", args.join(", ")));
-    if !strategy.env.is_empty() {
+    let mut env = strategy.env.clone();
+    if os == "macos" {
+        env.entry("CFFIXED_USER_HOME".to_string())
+            .or_insert_with(|| "{profile_dir}/home".to_string());
+    }
+    if !env.is_empty() {
         out.push_str("env:\n");
-        for (key, value) in &strategy.env {
+        for (key, value) in &env {
             out.push_str(&format!("  {key}: \"{}\"\n", sanitize_scalar(value)));
         }
     }
