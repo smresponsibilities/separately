@@ -952,9 +952,9 @@ fn env_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn os_env_map() -> BTreeMap<String, String> {
+fn os_env_map(target_os: &str) -> BTreeMap<String, String> {
     let mut map = env_map(&[("SEPARATELY_PROFILE_DIR", "{profile_dir}")]);
-    match os_key() {
+    match target_os {
         "windows" => {
             map.insert("APPDATA".into(), "{profile_dir}/appdata".into());
             map.insert("LOCALAPPDATA".into(), "{profile_dir}/localappdata".into());
@@ -989,8 +989,8 @@ fn os_env_map() -> BTreeMap<String, String> {
     map
 }
 
-fn with_os_env(mut env: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    env.extend(os_env_map());
+fn with_os_env(mut env: BTreeMap<String, String>, target_os: &str) -> BTreeMap<String, String> {
+    env.extend(os_env_map(target_os));
     env
 }
 
@@ -1051,7 +1051,7 @@ fn build_candidates(
                 tier: 2,
                 name: "vscode_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -1059,7 +1059,7 @@ fn build_candidates(
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1081,7 +1081,7 @@ fn build_candidates(
                 tier: 2,
                 name: "electron_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -1089,7 +1089,7 @@ fn build_candidates(
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1110,7 +1110,7 @@ fn build_candidates(
                 tier: 2,
                 name: "chromium_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -1118,7 +1118,7 @@ fn build_candidates(
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1128,7 +1128,7 @@ fn build_candidates(
                 ("SEPARATELY_PROFILE_DIR", "{profile_dir}"),
                 ("WEBVIEW2_USER_DATA_FOLDER", "{profile_dir}"),
             ]);
-            let env = with_os_env(base_env);
+            let env = with_os_env(base_env, target_os);
             let caveats = vec!["HKCU\\Software registry state may be shared".to_string()];
             out.push(CandidateStrategy {
                 tier: 1,
@@ -1150,7 +1150,7 @@ fn build_candidates(
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1191,7 +1191,7 @@ fn build_candidates(
                 tier: 2,
                 name: "gecko_profile_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env.clone()),
+                env: with_os_env(base_env.clone(), target_os),
                 window_stamp: false,
                 caveats: profile_caveats.clone(),
             });
@@ -1199,7 +1199,7 @@ fn build_candidates(
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1229,13 +1229,13 @@ fn build_candidates(
                 tier: 2,
                 name: "telegram_workdir_plus_env_isolation".into(),
                 args,
-                env: with_os_env(env),
+                env: with_os_env(env, target_os),
                 window_stamp: false,
                 caveats,
             });
         }
         Framework::LibreOffice => {
-            let mut env = os_env_map();
+            let mut env = os_env_map(target_os);
             let mut caveats = vec![
                 "LibreOffice uses a dedicated file URL for its user profile; requires --verify"
                     .into(),
@@ -1276,7 +1276,7 @@ fn build_candidates(
                 ]
                 .map(str::to_string)
                 .to_vec(),
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: target_os == "windows",
                 caveats: vec![
                     "Both KeePassXC settings files are profile-local; OS preferences and browser integration still require verification".into(),
@@ -1294,13 +1294,13 @@ fn build_candidates(
                 window_stamp: false,
                 caveats: vec!["Generic isolation strategy; requires --verify".into()],
             });
-            let env = with_os_env(base_env);
-            let (tier2_name, tier2_caveat) = if os_key() == "windows" {
+            let env = with_os_env(base_env, target_os);
+            let (tier2_name, tier2_caveat) = if target_os == "windows" {
                 (
                     "windows_appdata_env",
                     "APPDATA/LOCALAPPDATA isolation requires --verify",
                 )
-            } else if os_key() == "linux" {
+            } else if target_os == "linux" {
                 (
                     "bwrap_fake_home",
                     "HOME + XDG_* isolation requires --verify",
@@ -1319,7 +1319,7 @@ fn build_candidates(
                 window_stamp: false,
                 caveats: vec![tier2_caveat.into()],
             });
-            if os_key() == "windows" {
+            if target_os == "windows" {
                 out.push(CandidateStrategy {
                     tier: 3,
                     name: "os_isolation_with_stamp".into(),
@@ -1340,7 +1340,7 @@ fn build_candidates(
             }
         }
     }
-    if os_key() == "macos" {
+    if target_os == "macos" {
         for strategy in &mut out {
             strategy
                 .env
