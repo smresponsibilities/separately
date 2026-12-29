@@ -801,7 +801,7 @@ pub fn verify_candidate(
 ) -> VerifyAttempt {
     let start = Instant::now();
     let tolerate_vscode = super::fingerprint::probe_path(binary)
-        .is_ok_and(|fingerprint| fingerprint.framework == Framework);
+        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
     let mut state = AttemptState {
         strategy,
         start,
