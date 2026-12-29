@@ -450,7 +450,7 @@ fn purge_refuses_running_profile_exits_30() {
 fn purge_dry_run_is_read_only_and_lists_exact_targets() {
     let h = home("purge-dry-run");
     assert_eq!(code(&call(&h, &["add", "cursor", "alpha"])), 0);
-    let dir = h.join("profiles/cursor/alpha");
+    let dir = h.join("profiles").join("cursor").join("alpha");
     let data_file = dir.join("data/account-state");
     std::fs::write(&data_file, b"profile data").unwrap();
     let catalog = std::fs::read(h.join("profiles.json")).unwrap();
@@ -514,7 +514,7 @@ fn purge_dry_run_and_purge_preserve_external_canary_dirs() {
     let h = home("purge-dry-run-redirect");
     let outside = home("purge-dry-run-redirect-outside");
     assert_eq!(code(&call(&h, &["add", "cursor", "alpha"])), 0);
-    let dir = h.join("profiles/cursor/alpha");
+    let dir = h.join("profiles").join("cursor").join("alpha");
     let data = dir.join("data");
     std::fs::write(data.join("owned.txt"), b"owned").unwrap();
     let canary = outside.join("canary.txt");
