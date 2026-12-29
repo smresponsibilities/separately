@@ -321,7 +321,10 @@ pub fn refresh_menu(
         let prepared = fs::hard_link(&staged_next, &next);
         let _ = fs::remove_file(staged_next);
         prepared.map_err(failure)?;
-        if registered_path(base, dir, &recipe.id, profile).ok().as_ref() != Some(&path)
+        if registered_path(base, dir, &recipe.id, profile)
+            .ok()
+            .as_ref()
+            != Some(&path)
             || bounded_regular(&path, 32768).ok().as_ref() != Some(&current)
         {
             let _ = fs::remove_file(&next);

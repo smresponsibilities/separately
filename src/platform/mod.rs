@@ -70,12 +70,7 @@ pub fn refresh_menu(
 }
 
 #[cfg(target_os = "windows")]
-pub fn registered_app_id(
-    base: &Path,
-    dir: &Path,
-    app: &str,
-    profile: &str,
-) -> Option<String> {
+pub fn registered_app_id(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<String> {
     host::registered_app_id(base, dir, app, profile)
 }
 pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {

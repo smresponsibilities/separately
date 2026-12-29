@@ -475,48 +475,48 @@ fn main() {
         Some("list") => {
             only_flags("list", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
             match recipe_listings() {
-            Ok(listings) => {
-                for listing in listings {
-                    println!(
-                        "{:<16} {:<18} {:?} source: {}",
-                        listing.recipe.id,
-                        listing.recipe.name,
-                        listing.recipe.status,
-                        listing.source
-                    );
-                    if listing.overrides_bundled {
+                Ok(listings) => {
+                    for listing in listings {
                         println!(
-                            "  note: source: {} overrides bundled recipe '{}'",
-                            listing.source, listing.recipe.id
+                            "{:<16} {:<18} {:?} source: {}",
+                            listing.recipe.id,
+                            listing.recipe.name,
+                            listing.recipe.status,
+                            listing.source
                         );
+                        if listing.overrides_bundled {
+                            println!(
+                                "  note: source: {} overrides bundled recipe '{}'",
+                                listing.source, listing.recipe.id
+                            );
+                        }
                     }
                 }
+                Err(f) => fail(f),
             }
-            Err(f) => fail(f),
-        }
         }
         Some("list-recipes") => {
             only_flags("list-recipes", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
             match recipe_listings() {
-            Ok(listings) => {
-                for listing in listings {
-                    println!(
-                        "{:<16} source: {} status: {:?} oauth_mode: {:?} name: {}{}",
-                        listing.recipe.id,
-                        listing.source,
-                        listing.recipe.status,
-                        listing.recipe.oauth_mode,
-                        listing.recipe.name,
-                        if listing.overrides_bundled {
-                            " (overrides bundled)"
-                        } else {
-                            ""
-                        }
-                    );
+                Ok(listings) => {
+                    for listing in listings {
+                        println!(
+                            "{:<16} source: {} status: {:?} oauth_mode: {:?} name: {}{}",
+                            listing.recipe.id,
+                            listing.source,
+                            listing.recipe.status,
+                            listing.recipe.oauth_mode,
+                            listing.recipe.name,
+                            if listing.overrides_bundled {
+                                " (overrides bundled)"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
                 }
+                Err(f) => fail(f),
             }
-            Err(f) => fail(f),
-        }
         }
         Some("doctor") => {
             let flags = only_flags("doctor", &args[1..], &["--probe-env"])
@@ -550,17 +550,11 @@ fn main() {
             done(print_plan(&base, &recipe, &args[2], &options));
         }
         Some("remove") if args.len() >= 3 => {
-            let options = EditOptions::parse(
-                "remove",
-                &args[3..],
-                &["--purge", "--dry-run"],
-                &[],
-            )
-            .unwrap_or_else(|f| usage_error(f));
+            let options = EditOptions::parse("remove", &args[3..], &["--purge", "--dry-run"], &[])
+                .unwrap_or_else(|f| usage_error(f));
             let purge = options.has("--purge");
             if options.has("--dry-run") {
-                run(remove_preview(&base, &args[1], &args[2], purge)
-                    .map(|lines| lines.join("\n")));
+                run(remove_preview(&base, &args[1], &args[2], purge).map(|lines| lines.join("\n")));
             } else {
                 run(remove_profile(&base, &args[1], &args[2], purge).map(|_| "removed".into()));
             }
@@ -611,8 +605,8 @@ fn main() {
             );
         }
         Some("diff") if args.len() >= 3 => {
-            let flags = only_flags("diff", &args[3..], &["--json"])
-                .unwrap_or_else(|f| usage_error(f));
+            let flags =
+                only_flags("diff", &args[3..], &["--json"]).unwrap_or_else(|f| usage_error(f));
             run(diff_profile(
                 &base,
                 &args[1],
@@ -845,7 +839,8 @@ fn main() {
             }
         }
         Some("ack-oauth") if args.len() >= 3 => {
-            EditOptions::parse("ack-oauth", &args[3..], &[], &[]).unwrap_or_else(|f| usage_error(f));
+            EditOptions::parse("ack-oauth", &args[3..], &[], &[])
+                .unwrap_or_else(|f| usage_error(f));
             run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
         }
         Some("run") if args.len() >= 3 => {
@@ -883,8 +878,7 @@ fn main() {
             run(run_tray(&base).map(|_| "tray closed".into()));
         }
         Some("docs-gen") => {
-            let (out, check) =
-                parse_docs_gen_args(&args[1..]).unwrap_or_else(|f| usage_error(f));
+            let (out, check) = parse_docs_gen_args(&args[1..]).unwrap_or_else(|f| usage_error(f));
             run(docs_gen(&out, check).map(|n| {
                 if check {
                     format!("{n} generated docs are up to date")

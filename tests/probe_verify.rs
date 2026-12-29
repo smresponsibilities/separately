@@ -69,7 +69,9 @@ impl HostGuard {
             let path = dir.join(&sentinel);
             let wrote = std::fs::write(&path, &content).is_ok();
             let mtime = if wrote {
-                std::fs::metadata(&path).ok().and_then(|m| m.modified().ok())
+                std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
             } else {
                 None
             };
@@ -102,7 +104,10 @@ impl HostGuard {
             );
             if !expected.is_empty() {
                 let bytes = std::fs::read(path).unwrap_or_else(|error| {
-                    panic!("host sentinel {} unreadable ({context}): {error}", path.display())
+                    panic!(
+                        "host sentinel {} unreadable ({context}): {error}",
+                        path.display()
+                    )
                 });
                 assert_eq!(&bytes, expected, "probe changed host sentinel ({context})");
                 let now = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());

@@ -55,8 +55,8 @@ fn has_token_prefix(text: &str, prefix: &str) -> bool {
         let index = start + offset;
         let before_ok = index == 0 || !is_ident(bytes[index - 1]);
         let after = index + needle.len();
-        let after_ok = after < bytes.len()
-            && (bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+        let after_ok =
+            after < bytes.len() && (bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
         if before_ok && after_ok {
             return true;
         }

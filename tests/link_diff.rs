@@ -524,7 +524,12 @@ fn link_refuses_local_state_and_conservative_secret_patterns_without_leaking_val
         src.to_str().unwrap(),
         &["--replace"],
     );
-    assert_eq!(code(&refused), 21, "{}", String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(
+        code(&refused),
+        21,
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
     let allowed = link(
         &h,
         "work",
@@ -532,32 +537,74 @@ fn link_refuses_local_state_and_conservative_secret_patterns_without_leaking_val
         src.to_str().unwrap(),
         &["--replace", "--unsafe-allow-auth"],
     );
-    assert_eq!(code(&allowed), 0, "{}", String::from_utf8_lossy(&allowed.stderr));
+    assert_eq!(
+        code(&allowed),
+        0,
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
     let secret = "ghp_deterministic-secret-value-0123456789";
     let names = [
-        ("settings.json", format!("{{\"api_key\":\"{secret}\"}}"), "api_key"),
-        ("config.json", format!("{{\"apiKey\":\"{secret}\"}}"), "apiKey"),
-        ("auth.toml", format!("password = \"{secret}\"\n"), "password"),
-        ("env.txt", format!("GITHUB_TOKEN={secret}\n"), "GITHUB_TOKEN"),
-        ("mcp.json", "{\"mcpServers\":{\"x\":{\"command\":\"run\"}}}".to_string(), "mcpServers"),
+        (
+            "settings.json",
+            format!("{{\"api_key\":\"{secret}\"}}"),
+            "api_key",
+        ),
+        (
+            "config.json",
+            format!("{{\"apiKey\":\"{secret}\"}}"),
+            "apiKey",
+        ),
+        (
+            "auth.toml",
+            format!("password = \"{secret}\"\n"),
+            "password",
+        ),
+        (
+            "env.txt",
+            format!("GITHUB_TOKEN={secret}\n"),
+            "GITHUB_TOKEN",
+        ),
+        (
+            "mcp.json",
+            "{\"mcpServers\":{\"x\":{\"command\":\"run\"}}}".to_string(),
+            "mcpServers",
+        ),
     ];
     for (name, content, rule) in names {
         fs::write(src.join(name), content).unwrap();
         for extra in [&[][..], &["--unsafe-allow-auth"][..]] {
             let got = link(&h, "work", name, src.to_str().unwrap(), extra);
-            assert_eq!(code(&got), 21, "{name}: {}", String::from_utf8_lossy(&got.stderr));
+            assert_eq!(
+                code(&got),
+                21,
+                "{name}: {}",
+                String::from_utf8_lossy(&got.stderr)
+            );
             let error = String::from_utf8_lossy(&got.stderr).into_owned();
             assert!(error.contains("secret_detected"), "{error}");
             assert!(error.contains(&format!("rule: {rule}")), "{error}");
             assert!(error.contains(name), "{error}");
             assert!(!error.contains(secret), "secret leaked: {error}");
-            assert!(!error.contains("mcpServers\":{"), "contents leaked: {error}");
+            assert!(
+                !error.contains("mcpServers\":{"),
+                "contents leaked: {error}"
+            );
             assert!(!h.join("profiles/cursor/work/data").join(name).exists());
         }
     }
-    fs::write(src.join("clean.json"), "{\"theme\":\"dark\",\"note\":\"plain text\"}").unwrap();
+    fs::write(
+        src.join("clean.json"),
+        "{\"theme\":\"dark\",\"note\":\"plain text\"}",
+    )
+    .unwrap();
     let clean = link(&h, "work", "clean.json", src.to_str().unwrap(), &[]);
-    assert_eq!(code(&clean), 0, "{}", String::from_utf8_lossy(&clean.stderr));
+    assert_eq!(
+        code(&clean),
+        0,
+        "{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
 }
 
 #[test]
@@ -568,7 +615,12 @@ fn diff_reruns_the_secret_detector_and_redacts_values() {
     fs::write(&settings, "{\"theme\":\"dark\"}").unwrap();
     assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
     let linked = link(&h, "work", "settings.json", src.to_str().unwrap(), &[]);
-    assert_eq!(code(&linked), 0, "{}", String::from_utf8_lossy(&linked.stderr));
+    assert_eq!(
+        code(&linked),
+        0,
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
     let secret = "sk-diff-deterministic-secret-987654321";
     fs::write(&settings, format!("{{\"api_key\":\"{secret}\"}}")).unwrap();
     for args in [
@@ -576,13 +628,21 @@ fn diff_reruns_the_secret_detector_and_redacts_values() {
         vec!["diff", "cursor", "work", "--json"],
     ] {
         let out = call(&h, &args);
-        assert_eq!(code(&out), 21, "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            code(&out),
+            21,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(stderr.contains("secret_detected"), "{stderr}");
         assert!(stderr.contains("settings.json"), "{stderr}");
         assert!(stderr.contains("rule: api_key"), "{stderr}");
         assert!(!stderr.contains(secret), "secret leaked: {stderr}");
         assert!(!stderr.contains("theme"), "contents leaked: {stderr}");
-        assert!(out.stdout.is_empty(), "no partial diff output on secret match");
+        assert!(
+            out.stdout.is_empty(),
+            "no partial diff output on secret match"
+        );
     }
 }

@@ -476,10 +476,12 @@ fn ignored_host_path(path: &Path) -> bool {
                 return true;
             }
         }
-        if path
-            .components()
-            .any(|component| component.as_os_str().to_string_lossy().starts_with("com.apple."))
-        {
+        if path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .starts_with("com.apple.")
+        }) {
             return true;
         }
     }

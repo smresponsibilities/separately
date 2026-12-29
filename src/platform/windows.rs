@@ -658,12 +658,7 @@ fn receipt_matches(dir: &Path, id: &str) -> bool {
         && bytes == id.as_bytes()
 }
 
-pub fn registered_app_id(
-    base: &Path,
-    dir: &Path,
-    app: &str,
-    profile: &str,
-) -> Option<String> {
+pub fn registered_app_id(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<String> {
     let native = NativeRegistration::new(base, app, profile).ok()?;
     if receipt_matches(dir, &native.id) && native.owns(HKEY_CURRENT_USER) {
         Some(native.id)

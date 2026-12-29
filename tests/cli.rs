@@ -472,9 +472,14 @@ fn purge_dry_run_is_read_only_and_lists_exact_targets() {
     );
     #[cfg(windows)]
     {
-        assert!(text.contains("alpha.lnk") || text.contains("cursor-alpha.lnk"), "{text}");
         assert!(
-            text.contains(r"registry: HKCU\Software\Classes\AppUserModelId\Separately.StoreV1.cursor.alpha."),
+            text.contains("alpha.lnk") || text.contains("cursor-alpha.lnk"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r"registry: HKCU\Software\Classes\AppUserModelId\Separately.StoreV1.cursor.alpha."
+            ),
             "{text}"
         );
     }
@@ -490,7 +495,10 @@ fn purge_dry_run_is_read_only_and_lists_exact_targets() {
         .map(|entry| entry.file_name())
         .collect();
     assert_eq!(before_entries.len(), after_entries.len());
-    assert!(!h.join("store.lock").exists(), "dry-run created a store marker");
+    assert!(
+        !h.join("store.lock").exists(),
+        "dry-run created a store marker"
+    );
     assert!(!std::fs::read_dir(&h).unwrap().flatten().any(|entry| entry
         .file_name()
         .to_string_lossy()
@@ -517,7 +525,10 @@ fn purge_dry_run_and_purge_preserve_external_canary_dirs() {
     let preview = call(&h, &["remove", "cursor", "alpha", "--purge", "--dry-run"]);
     assert_eq!(code(&preview), 0, "{}", stderr(&preview));
     let text = String::from_utf8_lossy(&preview.stdout).into_owned();
-    assert!(text.contains(&format!("profile: {}", dir.display())), "{text}");
+    assert!(
+        text.contains(&format!("profile: {}", dir.display())),
+        "{text}"
+    );
     assert_eq!(std::fs::read(&canary).unwrap(), b"external canary");
     assert_eq!(std::fs::read(&data.join("owned.txt")).unwrap(), b"owned");
     assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog);
@@ -600,7 +611,11 @@ fn child_exit_codes_do_not_collide_with_separately_failure_codes() {
         "{}",
         stderr(&colliding)
     );
-    assert!(!stderr(&colliding).contains("error["), "{}", stderr(&colliding));
+    assert!(
+        !stderr(&colliding).contains("error["),
+        "{}",
+        stderr(&colliding)
+    );
     let non_colliding = run("5");
     assert_eq!(code(&non_colliding), 5, "{}", stderr(&non_colliding));
     assert!(!stderr(&non_colliding).contains("launched app exited with status"));
@@ -632,14 +647,29 @@ fn commands_reject_unknown_flags_and_extra_positional_arguments() {
         vec!["--help", "extra"],
         vec!["probe", canary_text.as_str(), "--bogus"],
         vec!["probe", canary_text.as_str(), "--verify", "extra"],
-        vec!["probe", canary_text.as_str(), "--verify", "--report", "a.json", "extra"],
+        vec![
+            "probe",
+            canary_text.as_str(),
+            "--verify",
+            "--report",
+            "a.json",
+            "extra",
+        ],
     ];
     let catalog = std::fs::read(h.join("profiles.json")).unwrap();
     for args in cases {
         let out = call(&h, &args);
         assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
-        assert!(stderr(&out).contains("error[USAGE]"), "{args:?}: {}", stderr(&out));
-        assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog, "{args:?}");
+        assert!(
+            stderr(&out).contains("error[USAGE]"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(
+            std::fs::read(h.join("profiles.json")).unwrap(),
+            catalog,
+            "{args:?}"
+        );
     }
 }
 
@@ -1187,7 +1217,10 @@ fn purge_refuses_redirected_profiles_root_without_touching_catalog_or_foreign_by
     link_dir(&foreign, &profiles);
     let catalog = std::fs::read(base.join("profiles.json")).unwrap();
 
-    let preview = call(&base, &["remove", "cursor", "alpha", "--purge", "--dry-run"]);
+    let preview = call(
+        &base,
+        &["remove", "cursor", "alpha", "--purge", "--dry-run"],
+    );
     assert_eq!(code(&preview), 21, "{}", stderr(&preview));
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"unrelated profile");
     assert_eq!(std::fs::read(base.join("profiles.json")).unwrap(), catalog);
