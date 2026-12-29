@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.meta.outputs.version }}"
-          sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
+          sed -i.bak -E "/^\[package\]/,/^\[/ s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
           rm -f Cargo.toml.bak
           grep -n "^version = \"${version}\"" Cargo.toml
       - name: Install Rust
@@ -271,7 +271,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.meta.outputs.version }}"
-          sed -i.bak -E "s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
+          sed -i.bak -E "/^\[package\]/,/^\[/ s/^version = \"[^\"]+\"/version = \"${version}\"/" Cargo.toml
           rm -f Cargo.toml.bak
           python3 packaging/check-licenses.py
       - name: Generate CycloneDX 1.6 SBOM
