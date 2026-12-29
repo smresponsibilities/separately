@@ -473,22 +473,37 @@ fn ignored_host_path(path: &Path) -> bool {
         // (for example Application Support/<App> or Preferences/<bundle>) stay
         // part of the strict host-home delta.
         for marker in [
+            "/Library/Accounts/",
             "/Library/Application Support/AddressBook/",
+            "/Library/Application Support/CloudDocs/",
             "/Library/Application Support/Knowledge/",
+            "/Library/Application Support/networkserviceproxy/",
             "/Library/AppleMediaServices/",
             "/Library/Assistant/",
             "/Library/Biome/",
             "/Library/Caches/CloudKit/",
+            "/Library/Calendars/",
+            "/Library/CallHistoryDB/",
+            "/Library/Contacts/",
             "/Library/Daemon Containers/",
+            "/Library/DoNotDisturb/",
             "/Library/DuetExpertCenter/",
+            "/Library/HomeKit/",
             "/Library/IdentityServices/",
             "/Library/IntelligencePlatform/",
             "/Library/Keychains/",
+            "/Library/Logs/CrashReporter/",
+            "/Library/Logs/hca.log",
             "/Library/Metadata/",
-            "/Library/Movies/TV/",
             "/Library/PersonalizationPortrait/",
             "/Library/Preferences/ContextStoreAgent.plist",
+            "/Library/Safari/",
+            "/Library/Shortcuts/",
+            "/Library/Suggestions/",
             "/Library/Trial/",
+            "/Library/Weather/",
+            "/Movies/TV/",
+            "/Pictures/Photos Library.photoslibrary/",
         ] {
             if text.contains(marker) {
                 return true;
@@ -691,7 +706,13 @@ fn host_ignore_table_keeps_third_party_paths_strict() {
             "/Users/runner/Library/Group Containers/group.is.workflow.my.app/x",
             "/Users/runner/Library/Preferences/com.apple.finder.plist",
             "/Users/runner/Library/Keychains/login.keychain-db",
+            "/Users/runner/Library/HomeKit/core-local.sqlite-wal",
+            "/Users/runner/Library/Shortcuts/ToolKit/Tools-active",
+            "/Users/runner/Library/Weather/weather-data.db-wal",
+            "/Users/runner/Library/Logs/hca.log",
             "/Users/runner/Library/Biome/x",
+            "/Users/runner/Movies/TV/TV Library.tvlibrary/Library.tvdb",
+            "/Users/runner/Pictures/Photos Library.photoslibrary/resources/caches/x",
         ] {
             assert!(ignored_host_path(Path::new(ignored)), "{ignored}");
         }
@@ -700,6 +721,7 @@ fn host_ignore_table_keeps_third_party_paths_strict() {
             "/Users/runner/Library/Group Containers/group.com.tdesktop.shared/x",
             "/Users/runner/Library/Preferences/com.tdesktop.Telegram.plist",
             "/Users/runner/Library/Caches/obsidian-updater/x",
+            "/Users/runner/Library/Logs/Slack/app.log",
         ] {
             assert!(!ignored_host_path(Path::new(strict)), "{strict}");
         }
