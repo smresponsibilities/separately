@@ -2,6 +2,7 @@
 """Resolve, download and extract real desktop apps for the adversarial probe gauntlet."""
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -718,6 +719,40 @@ def os_name_is_unix():
     return os.name != "nt"
 
 
+def disable_firefox_default_browser_agent():
+    """Remove the installer-registered daily task so it cannot write host home during probing."""
+    if os.name != "nt":
+        return
+    try:
+        listing = subprocess.run(
+            ["schtasks", "/Query", "/FO", "CSV", "/NH"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return
+    for row in csv.reader(listing.stdout.splitlines()):
+        if len(row) < 2:
+            continue
+        task_name = row[0]
+        normalized = task_name.lstrip("\\").lower()
+        if normalized.startswith("mozilla\\firefox default browser agent "):
+            subprocess.run(
+                ["schtasks", "/End", "/TN", task_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            subprocess.run(
+                ["schtasks", "/Delete", "/TN", task_name, "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
+
 def export_env(records, manifest, out_dir):
     env_lines = []
     for app_id, record in sorted(records.items()):
@@ -798,6 +833,8 @@ def main():
             "installed %s %s -> %s"
             % (record["name"], record["version"], record["binary"])
         )
+    if manifest["os"] == "windows":
+        disable_firefox_default_browser_agent()
     export_env(records, manifest, out_dir)
     return 0
 

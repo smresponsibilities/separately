@@ -469,23 +469,45 @@ fn ignored_host_path(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         let text = format!("{}/", path.to_string_lossy());
+        // Explicit OS-managed daemon stores and caches. Third-party app paths
+        // (for example Application Support/<App> or Preferences/<bundle>) stay
+        // part of the strict host-home delta.
         for marker in [
-            "/Library/Biome/",
-            "/Library/DuetExpertCenter/",
-            "/Library/Trial/",
+            "/Library/Application Support/AddressBook/",
+            "/Library/Application Support/Knowledge/",
             "/Library/AppleMediaServices/",
+            "/Library/Assistant/",
+            "/Library/Biome/",
+            "/Library/Caches/CloudKit/",
+            "/Library/Daemon Containers/",
+            "/Library/DuetExpertCenter/",
+            "/Library/IdentityServices/",
+            "/Library/IntelligencePlatform/",
+            "/Library/Keychains/",
+            "/Library/Metadata/",
+            "/Library/Movies/TV/",
+            "/Library/PersonalizationPortrait/",
+            "/Library/Preferences/ContextStoreAgent.plist",
+            "/Library/Trial/",
         ] {
             if text.contains(marker) {
                 return true;
             }
         }
-        if path.components().any(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .starts_with("com.apple.")
-        }) {
-            return true;
+        let parts: Vec<String> = path
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        for (index, part) in parts.iter().enumerate() {
+            if part.starts_with("com.apple.") {
+                return true;
+            }
+            if index > 0
+                && parts[index - 1] == "Group Containers"
+                && (part.contains("com.apple.") || part == "group.is.workflow.my.app")
+            {
+                return true;
+            }
         }
     }
     let _ = path;
@@ -638,6 +660,50 @@ fn strict_host_checkpoints_keep_teardown_and_app_writes_separate_without_waivers
     assert!(failures[1].ends_with("added app-profile-state"));
     assert!(failures[2].starts_with("Firefox process observation and cleanup:"));
     assert!(failures[2].ends_with("added ntuser.dat.LOG1"));
+}
+
+#[test]
+fn host_ignore_table_keeps_third_party_paths_strict() {
+    #[cfg(windows)]
+    {
+        for ignored in [
+            r"C:\Users\runneradmin\ntuser.dat.LOG1",
+            r"C:\Users\runneradmin\AppData\Local\Microsoft\Windows\WebCache\foo",
+            r"C:\Users\runneradmin\AppData\LocalLow\Microsoft\CryptnetUrlCache\Content\x",
+            r"C:\Users\runneradmin\AppData\Roaming\Microsoft\Spelling\en-US\x",
+        ] {
+            assert!(ignored_host_path(Path::new(ignored)), "{ignored}");
+        }
+        for strict in [
+            r"C:\Users\runneradmin\AppData\Local\Mozilla\Firefox\Background Tasks Profiles\x",
+            r"C:\Users\runneradmin\AppData\Roaming\Telegram Desktop\tdata",
+            r"C:\Users\runneradmin\AppData\Roaming\Mozilla\Firefox\Crash Reports\x",
+        ] {
+            assert!(!ignored_host_path(Path::new(strict)), "{strict}");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for ignored in [
+            "/Users/runner/Library/Metadata/CoreSpotlight/Priority/x",
+            "/Users/runner/Library/Daemon Containers/x/data",
+            "/Users/runner/Library/Group Containers/group.com.apple.shortcuts/x",
+            "/Users/runner/Library/Group Containers/group.is.workflow.my.app/x",
+            "/Users/runner/Library/Preferences/com.apple.finder.plist",
+            "/Users/runner/Library/Keychains/login.keychain-db",
+            "/Users/runner/Library/Biome/x",
+        ] {
+            assert!(ignored_host_path(Path::new(ignored)), "{ignored}");
+        }
+        for strict in [
+            "/Users/runner/Library/Application Support/Telegram Desktop/tdata",
+            "/Users/runner/Library/Group Containers/group.com.tdesktop.shared/x",
+            "/Users/runner/Library/Preferences/com.tdesktop.Telegram.plist",
+            "/Users/runner/Library/Caches/obsidian-updater/x",
+        ] {
+            assert!(!ignored_host_path(Path::new(strict)), "{strict}");
+        }
+    }
 }
 
 // Intentional pre-existing Firefox roots, independent of the broader host

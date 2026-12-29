@@ -1169,6 +1169,9 @@ fn build_candidates(
                 ("MOZ_APP_DATA", "{profile_dir}/firefox-roaming"),
                 ("MOZ_LOCAL_APP_DATA", "{profile_dir}/firefox-local"),
                 ("MOZ_NO_REMOTE", "1"),
+                // The Windows crash helper ignores MOZ_APP_DATA and writes a
+                // log under the real user profile; disable it for the probe.
+                ("MOZ_CRASHREPORTER_DISABLE", "1"),
             ]);
             let caveats = vec!["Profile manager lockfile applies".to_string()];
             let mut profile_caveats = caveats.clone();
@@ -1654,6 +1657,7 @@ mod candidate_tests {
                     "{profile_dir}/firefox-local"
                 );
                 assert_eq!(candidate.env["MOZ_NO_REMOTE"], "1");
+                assert_eq!(candidate.env["MOZ_CRASHREPORTER_DISABLE"], "1");
             }
             let electron = build_candidates(Framework::Electron, &flags, os);
             assert!(electron

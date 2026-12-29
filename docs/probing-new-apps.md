@@ -133,12 +133,14 @@ Firefox's browsing profile and application data are separate. Gecko candidates
 replace inherited `MOZ_APP_DATA` and `MOZ_LOCAL_APP_DATA` with profile-owned
 paths and set `MOZ_NO_REMOTE=1` alongside `--profile {profile_dir} --no-remote`,
 including when the browser has a separate `--profile` argument, so a Windows
-launcher does not collapse the second probe instance into the first. This
-does not redirect every Windows process: the
+launcher does not collapse the second probe instance into the first. The
+candidates also set `MOZ_CRASHREPORTER_DISABLE=1` so the crash helper does not
+write outside the profile: the
 [Firefox 162.0.2 crash helper](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_2_RELEASE/toolkit/crashreporter/crash_helper_server/src/logging/env.rs)
-explicitly ignores that override on Windows, and a system-scheduled background
-agent can run outside the launch environment. Keep the Windows host-write
-gate enabled and treat those paths as unverified, not exclusions.
+explicitly ignores `MOZ_APP_DATA` on Windows. A system-scheduled background
+agent can still run outside the launch environment and write under the real
+user profile. Keep the Windows host-write gate enabled and treat those paths as
+unverified, not exclusions.
 
 On Linux, the built-in Telegram launcher also starts the process from its
 managed profile directory. Generated Telegram recipes keep the same behavior.

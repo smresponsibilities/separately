@@ -46,10 +46,14 @@ CI real-app E2E proves automated launch and isolation mechanics, not physical de
 
 No release tag without this checklist passing and its result recorded in the release notes.
 
-For Gecko on Windows, the profile candidates set `MOZ_NO_REMOTE=1` and use
-Firefox's `--profile {profile_dir} --no-remote` plus `--wait-for-browser`:
-launcher handoff must not look like browser exit and a second instance must not
-collapse into the first.
+For Gecko on Windows, the profile candidates set `MOZ_NO_REMOTE=1` and
+`MOZ_CRASHREPORTER_DISABLE=1`, and use Firefox's
+`--profile {profile_dir} --no-remote` plus `--wait-for-browser`: launcher
+handoff must not look like browser exit, a second instance must not collapse
+into the first, and the Windows crash helper must not write a log under the
+real user profile. The Windows gauntlet fixture also removes Firefox's
+installer-created Default Browser Agent scheduled task before the baseline
+snapshot so a daily OS task is not attributed to the probe.
 The Linux and Windows canaries still reject an early zero exit and require
 both profiles to write state independently with no leaks. The flag is not
 a sandbox override and is never passed to Gecko on Linux or macOS. A pass
