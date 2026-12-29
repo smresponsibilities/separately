@@ -154,7 +154,7 @@ fn probe_outputs_never_replace_an_existing_file_or_each_other() {
         let refused = run_probe(&canary, &args, &[]);
         assert_eq!(
             refused.status.code(),
-            Some(12),
+            Some(2),
             "{}: {}",
             args.join(" "),
             stderr_of(&refused)

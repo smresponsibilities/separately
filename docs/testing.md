@@ -46,8 +46,10 @@ CI real-app E2E proves automated launch and isolation mechanics, not physical de
 
 No release tag without this checklist passing and its result recorded in the release notes.
 
-For Gecko on Windows, the profile candidates use Firefox's
-`--wait-for-browser`: launcher handoff must not look like browser exit.
+For Gecko on Windows, the profile candidates set `MOZ_NO_REMOTE=1` and use
+Firefox's `--profile {profile_dir} --no-remote` plus `--wait-for-browser`:
+launcher handoff must not look like browser exit and a second instance must not
+collapse into the first.
 The Linux and Windows canaries still reject an early zero exit and require
 both profiles to write state independently with no leaks. The flag is not
 a sandbox override and is never passed to Gecko on Linux or macOS. A pass
@@ -85,4 +87,4 @@ sandbox enabled. A failed launch is not counted as a verified recipe.
 | SEP-052 | `cargo test --test probe_ladder` | Ladder skips failing Tier 1, passes Tier 2, writes valid `tier: untested` YAML usable by `add`/`run` | Broken YAML emitted, `shareable_paths` non-empty, or recipe written despite all candidates failing |
 | SEP-053 | `cargo test --workspace` plus OS CI jobs | `os_checks` report Job/HWND (Windows), bwrap sentinel (Linux), cfprefsd/entitlements (macOS) | Sentinel readable (`22`), cfprefsd bypass (`22`), headless Linux misclassified instead of exit `11` |
 | SEP-054 | `cargo test --test probe_report` | Secret-free `report.json` written on both pass and fail; valid NDJSON `--progress-json` | Canary secret string found in stdout, stderr, or `report.json`, or missing report on non-zero exit |
-| SEP-055 | `e2e.yml` (Windows/Linux/macOS) | Real VS Code probed end-to-end with exit `0`, 0 leaks, `probe-vscode.json` artifact uploaded | Exit `22`/`23`/`24` on real VS Code; `docs-gen --check` drift (`12`); binary over 10 MB |
+| SEP-055 | `e2e.yml` (Windows/Linux/macOS) | Real VS Code probed end-to-end with exit `0`, 0 leaks, `probe-vscode.json` artifact uploaded | Exit `22`/`23`/`24` on real VS Code; `docs-gen --check` drift (`12`); stripped release binary over the 10 MB gate for its target triple |

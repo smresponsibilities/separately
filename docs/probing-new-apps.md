@@ -4,7 +4,9 @@
 guessing: it fingerprints the framework read-only, then can verify candidate
 isolation strategies empirically inside a sterile decoy home before a recipe is
 used for a real login. Every step is local, dependency-free, and leaves the
-host's real `$HOME` / `%APPDATA%` untouched.
+host's real `$HOME` / `%APPDATA%` untouched. `probe --verify` reports
+observable decoy-home leaks for the tested launch; it is not a security
+certification.
 
 ## Step-by-step
 
@@ -86,8 +88,9 @@ host's real `$HOME` / `%APPDATA%` untouched.
 | Code | Class | Meaning during probing |
 | --- | --- | --- |
 | `0` | Success | Fingerprint or verification finished; recipe printed/written when requested |
+| `2` | `USAGE` | Unknown or duplicate probe option, missing/empty option value, or unexpected positional argument |
 | `11` | `ENV_UNSUPPORTED` | Missing prerequisites, including headless Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` (hint includes `xvfb-run`) |
-| `12` | `INVALID_INPUT` | Invalid `--id`, `--timeout`, emitted recipe, or local recipe YAML |
+| `12` | `INVALID_INPUT` | Invalid `--id` or `--timeout` value, emitted recipe, or local recipe YAML |
 | `20` | `APP_UNSUPPORTED` | Blocked container: Mac App Store bundle or Flatpak/Snap path/wrapper |
 | `22` | `PROBE_LEAK_DETECTED` | The app created or modified files in `decoy_home` outside `{profile_dir}` (or a bwrap sentinel was readable / cfprefsd wrote outside the decoy). Output prints `LEAKED PATHS (outside profile_dir):` with every relative path and byte size |
 | `23` | `PROBE_SINGLE_INSTANCE_COLLAPSE` | The second concurrent instance exited early while the first stayed alive, e.g. a global single-instance lock |
@@ -128,7 +131,9 @@ check the host-write report on the platform where you will use it.
 
 Firefox's browsing profile and application data are separate. Gecko candidates
 replace inherited `MOZ_APP_DATA` and `MOZ_LOCAL_APP_DATA` with profile-owned
-paths, including when the browser has a separate `--profile` argument. This
+paths and set `MOZ_NO_REMOTE=1` alongside `--profile {profile_dir} --no-remote`,
+including when the browser has a separate `--profile` argument, so a Windows
+launcher does not collapse the second probe instance into the first. This
 does not redirect every Windows process: the
 [Firefox 162.0.2 crash helper](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_2_RELEASE/toolkit/crashreporter/crash_helper_server/src/logging/env.rs)
 explicitly ignores that override on Windows, and a system-scheduled background

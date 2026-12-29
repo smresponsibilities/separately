@@ -2,10 +2,12 @@ use crate::config_unlink::{
     inspect, refuse, regular_identity, remove_leaf, same_link_destination, same_regular_file,
     scratch_dir, FileIdentity,
 };
+use crate::secret_scan;
 use crate::Failure;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 fn link_error(e: io::Error) -> Failure {
     Failure::PartialSetupRolledBack {
@@ -14,12 +16,127 @@ fn link_error(e: io::Error) -> Failure {
     }
 }
 
+struct SourceFile {
+    identity: FileIdentity,
+    len: u64,
+    modified: Option<SystemTime>,
+    digest: String,
+}
+
+fn read_source_file(
+    source: &Path,
+) -> Result<(FileIdentity, u64, Option<SystemTime>, Vec<u8>), Failure> {
+    let meta = fs::symlink_metadata(source).map_err(link_error)?;
+    if !meta.is_file() || crate::config_unlink::redirected(&meta) {
+        return Err(refuse(source, "shared source is not a regular file"));
+    }
+    let expected = regular_identity(source)
+        .ok_or_else(|| refuse(source, "shared source is not a regular file"))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x20000;
+        const O_NONBLOCK: i32 = 0x800;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NOFOLLOW: i32 = 0x100;
+        const O_NONBLOCK: i32 = 0x4;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    }
+    let mut file = options.open(source).map_err(link_error)?;
+    let opened = file.metadata().map_err(link_error)?;
+    if !opened.is_file() || crate::config_unlink::redirected(&opened) {
+        return Err(refuse(source, "shared source is not a regular file"));
+    }
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        (opened.dev(), opened.ino(), 0)
+    };
+    #[cfg(windows)]
+    let identity = crate::config_unlink::windows_file_identity(&file)
+        .ok_or_else(|| refuse(source, "cannot verify the shared source identity"))?;
+    #[cfg(not(any(unix, windows)))]
+    let identity = expected;
+    if identity != expected || regular_identity(source) != Some(expected) {
+        return Err(refuse(source, "shared source changed while opening"));
+    }
+    let len = opened.len();
+    if len > secret_scan::MAX_SCAN_BYTES {
+        return Err(refuse(
+            source,
+            "shared source is too large for content verification",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    (&mut file).read_to_end(&mut bytes).map_err(link_error)?;
+    let after = file.metadata().map_err(link_error)?;
+    if bytes.len() as u64 != len
+        || after.len() != len
+        || after.modified().ok() != opened.modified().ok()
+        || regular_identity(source) != Some(expected)
+    {
+        return Err(refuse(source, "shared source changed while reading"));
+    }
+    Ok((identity, len, opened.modified().ok(), bytes))
+}
+
+fn source_snapshot(source: &Path, label: &str) -> Result<SourceFile, Failure> {
+    let (identity, len, modified, bytes) = read_source_file(source)?;
+    if let Ok(text) = std::str::from_utf8(&bytes) {
+        if let Some(rule) = secret_scan::detect_rule(text) {
+            return Err(Failure::IsolationBreachRisk {
+                path: PathBuf::from(label),
+                why: format!("secret_detected (rule: {rule})"),
+            });
+        }
+    }
+    Ok(SourceFile {
+        identity,
+        len,
+        modified,
+        digest: crate::sha256_hex(&bytes),
+    })
+}
+
+fn verify_source_snapshot(source: &Path, expected: &SourceFile) -> Result<(), Failure> {
+    let (identity, len, modified, bytes) = read_source_file(source)?;
+    if identity != expected.identity
+        || len != expected.len
+        || modified != expected.modified
+        || crate::sha256_hex(&bytes) != expected.digest
+    {
+        return Err(refuse(
+            source,
+            "shared source changed during link verification",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_source(source: &Path) -> Result<bool, Failure> {
     let md = fs::symlink_metadata(source).map_err(link_error)?;
     if fs::canonicalize(source).map_err(link_error)? != source || !(md.is_file() || md.is_dir()) {
         return Err(refuse(
             source,
             "shared source changed or is not a regular file or directory",
+        ));
+    }
+    if crate::config_unlink::redirected(&md) {
+        return Err(refuse(
+            source,
+            "shared source is a link or Windows reparse point",
         ));
     }
     Ok(md.is_dir())
@@ -99,6 +216,7 @@ pub(crate) struct Edit {
     target: PathBuf,
     source: PathBuf,
     directory: bool,
+    source_file: Option<SourceFile>,
     original: Leaf,
     same: bool,
     kind: Kind,
@@ -114,8 +232,14 @@ impl Edit {
         source: PathBuf,
         previous: Option<&Path>,
         replace: bool,
+        label: &str,
     ) -> Result<Self, Failure> {
         let directory = verify_source(&source)?;
+        let source_file = if directory {
+            None
+        } else {
+            Some(source_snapshot(&source, label)?)
+        };
         let original = leaf(base, &target)?;
         let (same, kind) = match &original {
             Leaf::Missing => (false, Kind::Symlink),
@@ -151,6 +275,7 @@ impl Edit {
             target,
             source,
             directory,
+            source_file,
             original,
             same,
             kind,
@@ -201,6 +326,9 @@ impl Edit {
                 "shared source or profile file changed before linking",
             ));
         }
+        if let Some(expected) = &self.source_file {
+            verify_source_snapshot(&self.source, expected)?;
+        }
         if self.same {
             if self.kind == Kind::Hardlink && !same_regular_file(&self.target, &self.source) {
                 return Err(refuse(&self.target, "registered hardlink source changed"));
@@ -236,6 +364,9 @@ impl Edit {
             .at(&verified_source, &self.target, self.directory)
             .map_err(link_error)?;
         self.installed = true;
+        if let Some(expected) = &self.source_file {
+            verify_source_snapshot(&self.source, expected)?;
+        }
         Ok(())
     }
 
@@ -438,7 +569,7 @@ mod tests {
             let source = lab.join(format!("shared-{name}"));
             fs::write(&dest, format!("original-{name}")).unwrap();
             fs::write(&source, format!("shared-{name}")).unwrap();
-            edits.push(Edit::plan(&lab, dest, source, None, true).unwrap());
+            edits.push(Edit::plan(&lab, dest, source, None, true, name).unwrap());
         }
         (lab, edits)
     }
@@ -501,6 +632,45 @@ mod tests {
         assert_eq!(fs::read(lab.join("data/a")).unwrap(), b"original-a");
         assert_eq!(fs::read(lab.join("data/b")).unwrap(), b"original-b");
         assert_eq!(fs::read_dir(lab.join("data")).unwrap().count(), 2);
+        fs::remove_dir_all(lab).unwrap();
+    }
+
+    #[test]
+    fn source_mutation_after_preflight_rolls_back_with_isolation_error() {
+        let (lab, mut links) = fixture("mutated-source");
+        fs::write(links[0].source(), b"changed after planning").unwrap();
+        let result = apply(&lab, &mut links, |_| {
+            panic!("mutated source must not reach catalog")
+        });
+        assert!(matches!(result, Err(Failure::IsolationBreachRisk { .. })));
+        assert_eq!(fs::read(lab.join("data/a")).unwrap(), b"original-a");
+        assert_eq!(fs::read(lab.join("data/b")).unwrap(), b"original-b");
+        assert_eq!(fs::read_dir(lab.join("data")).unwrap().count(), 2);
+        fs::remove_dir_all(lab).unwrap();
+    }
+
+    #[test]
+    fn credential_like_source_contents_are_refused_before_staging() {
+        let lab =
+            std::env::temp_dir().join(format!("separately-link-secret-{}", std::process::id()));
+        fs::create_dir(&lab).unwrap();
+        let lab = fs::canonicalize(lab).unwrap();
+        let data = lab.join("data");
+        fs::create_dir(&data).unwrap();
+        let target = data.join("settings.json");
+        fs::write(&target, b"original").unwrap();
+        let source = lab.join("shared-settings.json");
+        let secret = "ghp_example-deterministic-value-1234567890";
+        fs::write(&source, format!("{{\"token\":\"{secret}\"}}")).unwrap();
+        let error = Edit::plan(&lab, target.clone(), source, None, true, "settings.json")
+            .err()
+            .expect("secret-bearing source must be refused");
+        assert!(matches!(error, Failure::IsolationBreachRisk { .. }));
+        let text = error.to_string();
+        assert!(text.contains("secret_detected"), "{text}");
+        assert!(text.contains("rule: token"), "{text}");
+        assert!(!text.contains(secret), "secret value leaked: {text}");
+        assert_eq!(fs::read(&target).unwrap(), b"original");
         fs::remove_dir_all(lab).unwrap();
     }
 }

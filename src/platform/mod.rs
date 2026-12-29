@@ -43,8 +43,8 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The verified native launcher registered for this profile.
-pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
-    host::launcher_path(base, dir, recipe, profile)
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    host::launcher_path(base, dir, app, profile)
 }
 
 #[cfg(target_os = "macos")]
@@ -73,13 +73,18 @@ pub fn refresh_menu(
 pub fn registered_app_id(
     base: &Path,
     dir: &Path,
-    recipe: &Recipe,
+    app: &str,
     profile: &str,
 ) -> Option<String> {
-    host::registered_app_id(base, dir, recipe, profile)
+    host::registered_app_id(base, dir, app, profile)
 }
-pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
-    host::remove_launcher(base, dir, recipe, profile);
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    host::remove_launcher(base, dir, app, profile);
+}
+
+/// Exact native targets a purge/dry-run would touch, without mutating them.
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    host::removal_preview(base, dir, app, profile)
 }
 pub fn after_commit(
     base: &Path,

@@ -78,7 +78,7 @@ fn invalid_menu(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
-fn filename(base: &Path, recipe: &Recipe, profile: &str) -> String {
+fn filename(base: &Path, app: &str, profile: &str) -> String {
     // The digest avoids ordinary filename collisions; it is not an
     // ownership proof. Never overwrite, and compare the complete copy
     // (including the canonical store) before removing a menu item.
@@ -88,13 +88,13 @@ fn filename(base: &Path, recipe: &Recipe, profile: &str) -> String {
         .iter()
         .copied()
         .chain([0])
-        .chain(recipe.id.bytes())
+        .chain(app.bytes())
         .chain([0])
         .chain(profile.bytes())
         .fold(0xcbf29ce484222325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         });
-    let app: String = recipe.id.chars().take(32).collect();
+    let app: String = app.chars().take(32).collect();
     let profile: String = profile.chars().take(32).collect();
     format!("com.smresponsibilities.separately.{app}-{profile}-{tag:016x}.desktop")
 }
@@ -114,13 +114,13 @@ fn bounded_regular(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn registered_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> io::Result<PathBuf> {
+fn registered_path(base: &Path, dir: &Path, app: &str, profile: &str) -> io::Result<PathBuf> {
     let base = fs::canonicalize(base)?;
     let receipt = String::from_utf8(bounded_regular(&dir.join(MENU_RECEIPT), 4096)?)
         .map_err(|_| invalid_menu("desktop registration path is not UTF-8"))?;
     let path = PathBuf::from(receipt);
     if !path.is_absolute()
-        || path.file_name().and_then(|n| n.to_str()) != Some(&filename(&base, recipe, profile))
+        || path.file_name().and_then(|n| n.to_str()) != Some(&filename(&base, app, profile))
         || fs::canonicalize(&path)? != path
     {
         return Err(invalid_menu(
@@ -139,8 +139,8 @@ fn read_optional(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
-    let path = registered_path(base, dir, recipe, profile).ok()?;
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    let path = registered_path(base, dir, app, profile).ok()?;
     let reference = read_optional(&dir.join(MENU_COPY), 32768).ok()??;
     let current = bounded_regular(&path, 32768).ok()?;
     let next = read_optional(&dir.join(MENU_NEXT), 32768).ok()?;
@@ -194,7 +194,7 @@ fn write_menu(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> io::Re
     let menu = applications_dir();
     fs::create_dir_all(&menu)?;
     let menu = fs::canonicalize(menu)?;
-    let name = filename(&base, recipe, profile);
+    let name = filename(&base, &recipe.id, profile);
     let path = menu.join(&name);
     let path_text = path
         .to_str()
@@ -281,7 +281,7 @@ pub fn refresh_menu(
     let ownership = || Failure::LauncherUnverified {
         path: receipt.clone(),
     };
-    let path = registered_path(base, dir, recipe, profile).map_err(|_| ownership())?;
+    let path = registered_path(base, dir, &recipe.id, profile).map_err(|_| ownership())?;
     let previous = read_optional(&reference, 32768)
         .map_err(|_| ownership())?
         .ok_or_else(ownership)?;
@@ -321,7 +321,7 @@ pub fn refresh_menu(
         let prepared = fs::hard_link(&staged_next, &next);
         let _ = fs::remove_file(staged_next);
         prepared.map_err(failure)?;
-        if registered_path(base, dir, recipe, profile).ok().as_ref() != Some(&path)
+        if registered_path(base, dir, &recipe.id, profile).ok().as_ref() != Some(&path)
             || bounded_regular(&path, 32768).ok().as_ref() != Some(&current)
         {
             let _ = fs::remove_file(&next);
@@ -338,8 +338,8 @@ pub fn refresh_menu(
     publish.map(|()| path)
 }
 
-pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
-    let Some(path) = launcher_path(base, dir, recipe, profile) else {
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    let Some(path) = launcher_path(base, dir, app, profile) else {
         return;
     };
     if fs::remove_file(path).is_ok() {
@@ -347,6 +347,12 @@ pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) 
         let _ = fs::remove_file(dir.join(MENU_COPY));
         let _ = fs::remove_file(dir.join(MENU_NEXT));
     }
+}
+
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    launcher_path(base, dir, app, profile)
+        .map(|path| vec![format!("launcher: {}", path.display())])
+        .unwrap_or_default()
 }
 
 pub fn after_commit(

@@ -17,14 +17,109 @@ fn host_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn host_mtimes(dirs: &[PathBuf]) -> Vec<Option<SystemTime>> {
-    dirs.iter()
-        .map(|dir| {
-            std::fs::metadata(dir)
-                .ok()
-                .and_then(|metadata| metadata.modified().ok())
+fn os_noise_name(name: &str) -> bool {
+    if cfg!(windows) {
+        let lower = name.to_ascii_lowercase();
+        lower.starts_with("ntuser.dat") || lower.starts_with("usrclass.dat")
+    } else {
+        false
+    }
+}
+
+fn host_entries(dir: &PathBuf, own_sentinel: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| {
+                    if name == own_sentinel {
+                        return false;
+                    }
+                    if name.starts_with(".separately-probe-host-sentinel-") {
+                        return false;
+                    }
+                    !os_noise_name(name)
+                })
+                .collect()
         })
-        .collect()
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Seeds a sentinel in each host home directory and checks the sentinel plus
+/// non-OS host entries, instead of failing when Windows background services
+/// touch `ntuser.dat*` or OS-managed caches.
+struct HostGuard {
+    dirs: Vec<PathBuf>,
+    sentinel: String,
+    contents: Vec<(PathBuf, Vec<u8>, Option<SystemTime>)>,
+    entries: Vec<Vec<String>>,
+}
+
+impl HostGuard {
+    fn seed(label: &str) -> Self {
+        let dirs = host_dirs();
+        let sentinel = format!(".separately-probe-host-sentinel-{label}");
+        let content = format!("separately probe host sentinel {label}\n").into_bytes();
+        let mut contents = Vec::new();
+        let mut entries = Vec::new();
+        for dir in &dirs {
+            let path = dir.join(&sentinel);
+            let wrote = std::fs::write(&path, &content).is_ok();
+            let mtime = if wrote {
+                std::fs::metadata(&path).ok().and_then(|m| m.modified().ok())
+            } else {
+                None
+            };
+            contents.push((
+                path,
+                if wrote { content.clone() } else { Vec::new() },
+                mtime,
+            ));
+            entries.push(host_entries(dir, &sentinel));
+        }
+        Self {
+            dirs,
+            sentinel,
+            contents,
+            entries,
+        }
+    }
+
+    fn assert_untouched(&self, context: &str) {
+        for index in 0..self.dirs.len() {
+            let dir = &self.dirs[index];
+            let (path, expected, mtime) = &self.contents[index];
+            let before = &self.entries[index];
+            let after = host_entries(dir, &self.sentinel);
+            assert_eq!(
+                before,
+                &after,
+                "probe touched host home dirs ({context}, {})",
+                dir.display()
+            );
+            if !expected.is_empty() {
+                let bytes = std::fs::read(path).unwrap_or_else(|error| {
+                    panic!("host sentinel {} unreadable ({context}): {error}", path.display())
+                });
+                assert_eq!(&bytes, expected, "probe changed host sentinel ({context})");
+                let now = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+                assert_eq!(now, *mtime, "probe modified host sentinel ({context})");
+            }
+        }
+    }
+}
+
+impl Drop for HostGuard {
+    fn drop(&mut self) {
+        for (path, expected, _) in &self.contents {
+            if !expected.is_empty() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 fn probe_canary(extra_args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -51,8 +146,7 @@ fn probe_canary(extra_args: &[&str], envs: &[(&str, &str)]) -> Output {
 
 #[test]
 fn normal_canary_passes_and_leaves_host_mtimes_untouched() {
-    let dirs = host_dirs();
-    let before = host_mtimes(&dirs);
+    let host = HostGuard::seed("normal");
     let output = probe_canary(&[], &[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -67,13 +161,12 @@ fn normal_canary_passes_and_leaves_host_mtimes_untouched() {
     let recipe = parse_recipe(&stdout).expect("emitted recipe parses");
     assert_eq!(recipe.verification.tier, VerificationTier::Untested);
     assert!(recipe.shareable_paths.is_empty());
-    assert_eq!(before, host_mtimes(&dirs), "probe touched host home dirs");
+    host.assert_untouched("normal canary");
 }
 
 #[test]
 fn leak_home_canary_exits_22_and_lists_the_path() {
-    let dirs = host_dirs();
-    let before = host_mtimes(&dirs);
+    let host = HostGuard::seed("leak-home");
     let output = probe_canary(&[], &[("CANARY_LEAK_HOME", ".secret/token")]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -89,13 +182,12 @@ fn leak_home_canary_exits_22_and_lists_the_path() {
     );
     assert!(stderr.contains(".secret/token"), "{stderr}");
     assert!(stderr.contains("bytes)"), "{stderr}");
-    assert_eq!(before, host_mtimes(&dirs), "probe touched host home dirs");
+    host.assert_untouched("leak home canary");
 }
 
 #[test]
 fn collapse_second_canary_exits_23() {
-    let dirs = host_dirs();
-    let before = host_mtimes(&dirs);
+    let host = HostGuard::seed("collapse");
     let output = probe_canary(&[], &[("CANARY_COLLAPSE_SECOND", "1")]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -114,13 +206,12 @@ fn collapse_second_canary_exits_23() {
         stderr.contains("single-instance lock collapsed"),
         "{stderr}"
     );
-    assert_eq!(before, host_mtimes(&dirs), "probe touched host home dirs");
+    host.assert_untouched("collapse canary");
 }
 
 #[test]
 fn no_write_canary_exits_24() {
-    let dirs = host_dirs();
-    let before = host_mtimes(&dirs);
+    let host = HostGuard::seed("no-write");
     let output = probe_canary(&["--timeout", "3"], &[("CANARY_NO_WRITE", "1")]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
@@ -134,7 +225,7 @@ fn no_write_canary_exits_24() {
         stderr.contains("no files written to profile_dir within 3s"),
         "{stderr}"
     );
-    assert_eq!(before, host_mtimes(&dirs), "probe touched host home dirs");
+    host.assert_untouched("no-write canary");
 }
 
 #[cfg(target_os = "linux")]

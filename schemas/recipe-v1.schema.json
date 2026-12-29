@@ -119,6 +119,37 @@
       "type": "boolean"
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unsupported"
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "minLength": 1
+          }
+        }
+      },
+      "else": {
+        "required": ["detect", "executables"],
+        "properties": {
+          "detect": {
+            "minProperties": 1
+          },
+          "executables": {
+            "minProperties": 1
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "osPaths": {
       "type": "object",

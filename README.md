@@ -1,5 +1,9 @@
 # Separately
 
+Separately: isolated developer-app profiles with conservative configuration reuse and verifiable isolation.
+
+Not a universal app cloner, not a security sandbox, and not an account-switching subscription.
+
 Run the same desktop app twice with separate logins on Windows, Linux, and macOS. Taskbar separation depends on the app and platform. Open-source, recipe-driven.
 
 Separately is a CLI-first profile launcher: it launches the installed binary with an isolated profile directory described by an auditable YAML recipe. No account, no telemetry, no subscription. App names are used nominatively for recipes; no affiliation with those apps.
@@ -66,7 +70,22 @@ A `--sandbox` preview does not create a profile or its sandbox home. It names `b
 `add` using that same app and profile name refuses to overwrite the retained
 folder. Choose a new profile name, or first move the retained folder to a
 location you want to keep. Use `remove --purge` only when you intend to delete
-a still-registered profile's files.
+a still-registered profile's files. `remove <app> <profile> --purge --dry-run`
+is strictly read-only and prints the catalog entry, exact profile/data paths,
+native launcher or shortcut path, and Windows `HKCU` AppUserModelId key that a
+purge would touch without changing the store, profile, launcher, or registry.
+
+`link` checks the shared source conservatively before linking: auth/session
+paths (including Chromium `Local State`) are refused unless
+`--unsafe-allow-auth`, and text/JSON sources with credential-like keys or token
+prefixes (`api_key`, `apiKey`, `token`, `secret`, `password`, `authorization`,
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `ghp_`, `sk-`, or
+`mcpServers` blocks with `env`/`command`) fail closed with exit 21; the
+detector has no bypass flag. `diff` re-runs the same detector and reports only
+`secret_detected`, the relative path, and the rule category, never contents or
+values. A link is persistent: it cannot guarantee future safety if the shared
+file is edited later to contain credentials, so run `diff` or `unlink --copy`
+before editing sensitive shared files.
 
 **VS Code:** Choose a non-portable installation and start from a shell without
 `VSCODE_APPDATA`, `VSCODE_PORTABLE`, or `VSCODE_DEV`. These can override its
@@ -112,14 +131,15 @@ See `recipes/cursor.yaml`: `id`, `name`, `status` (`untested|tested|unsupported`
 `separately probe` fingerprints an executable or `.app` bundle read-only, can
 verify candidate isolation strategies in a sterile decoy home, and writes a
 schema-v1 draft recipe for unlisted apps (`verification.tier: untested`,
-`shareable_paths: []`). Draft recipes load from
+`shareable_paths: []`). `probe --verify` reports observable decoy-home leaks
+and is not a security certification. Draft recipes load from
 `<config_dir>/separately/recipes/*.yaml` (override `SEPARATELY_RECIPES_DIR`)
 alongside the bundled recipes. See [docs/probing-new-apps.md](docs/probing-new-apps.md)
 for exit codes, report/progress output, and the community recipe PR flow.
 
 ## Plan
 
-- [ROADMAP.md](ROADMAP.md) — architecture target (workspace split) and milestones `v0.0.1` → `v0.4.0` with per-ticket acceptance criteria, plus the scope kill gates.
+- [ROADMAP.md](ROADMAP.md) — architecture target (workspace split) and milestones through `v0.4.0` with per-ticket acceptance criteria, plus the scope kill gates.
 - [docs/testing.md](docs/testing.md) — the four verification layers: unit/schema, canary app, OS artifacts, physical machine matrix.
 - [docs/failure-model.md](docs/failure-model.md) — exit-code taxonomy and the safety invariants every change must preserve.
 

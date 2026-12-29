@@ -13,11 +13,12 @@ required before promoting any recipe to `physical_verified`.
 - Release zip source and SHA-256: rehearsal run <https://github.com/smresponsibilities/separately/actions/runs/51696334119>, artifact `release-bundle`; `separately-v0.3.0-x86_64-pc-windows-msvc.zip` = `f9c2186de5f92a05160c41a945e62cc92699f1965da8ca83212637be3d0159d9` (`SHA256SUMS.txt` PASS for all 5 assets; `sbom.cdx.json` CycloneDX 1.6 verified)
 - SmartScreen/Defender prompt and outcome: Mark-of-the-Web `Zone.Identifier` (ZoneId=3) set on `separately.exe`; the non-interactive hosted runner executed `separately --version` and `separately doctor` without a SmartScreen prompt; Authenticode status `NotSigned` (disclosed unsigned `v0.3.0`). No interactive SmartScreen dialog was observed.
 - `separately --version` / `separately doctor`: `separately 0.3.0`; doctor exit 0 (`recipes: 7 valid`, `shell: cmd.exe`, `powershell` ok)
-- Tray binary tested (release zip or local build): release binary extracted from the rehearsal bundle's Windows zip
+- Tray binary tested (release zip or local build): v0.3.0 release `separately.exe` extracted from `separately-v0.3.0-x86_64-pc-windows-msvc.zip` (rehearsal run 51696334119; unsigned)
+- Tray measure conditions: GitHub-hosted `windows-latest` runner, Microsoft Windows Server 2025 Datacenter Build 26100 AMD64, 5 seconds after launch with no interaction
 - Tray menu, outside-click dismissal, Create, Launch, Purge, Quit: the tray process stayed alive through the 5-second idle measurement; menu model and Create/Launch/Purge/status/disk actions are covered by `tests/tray.rs` passing in `ci.yml` on `windows-latest`. Manual right-click/outside-click dismissal and Quit menu interaction were not automated.
 - Running/stopped state and disk-usage updates: verified by `tests/tray.rs` in `ci.yml` (Windows)
-- Idle WorkingSet64 after 5 seconds: 9.37 MB (gate < 30 MB: PASS)
-- Idle PrivateMemorySize64 after 5 seconds: 1.52 MB
+- Idle WorkingSet64 after 5 seconds (build/target/conditions above): 9.37 MB (gate < 30 MB: PASS)
+- Idle PrivateMemorySize64 after 5 seconds (build/target/conditions above): 1.52 MB
 - Evidence: Windows release verification run <https://github.com/smresponsibilities/separately/actions/runs/51704126921> (job 159832345013, commit `5e15974`)
 
 ## VS Code — Windows (hosted CI)

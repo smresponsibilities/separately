@@ -1168,6 +1168,7 @@ fn build_candidates(
                 ("SEPARATELY_PROFILE_DIR", "{profile_dir}"),
                 ("MOZ_APP_DATA", "{profile_dir}/firefox-roaming"),
                 ("MOZ_LOCAL_APP_DATA", "{profile_dir}/firefox-local"),
+                ("MOZ_NO_REMOTE", "1"),
             ]);
             let caveats = vec!["Profile manager lockfile applies".to_string()];
             let mut profile_caveats = caveats.clone();
@@ -1646,6 +1647,7 @@ mod candidate_tests {
                     candidate.env["MOZ_LOCAL_APP_DATA"],
                     "{profile_dir}/firefox-local"
                 );
+                assert_eq!(candidate.env["MOZ_NO_REMOTE"], "1");
             }
             let electron = build_candidates(Framework::Electron, &flags, os);
             assert!(electron

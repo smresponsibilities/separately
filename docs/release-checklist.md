@@ -141,7 +141,9 @@ app versions, prompt/result, and evidence in the Windows 11 record described in
   launched after the documented prompt.
 - Start `separately tray`, wait five seconds, and record `WorkingSet64` and
   `PrivateMemorySize64` in MB. The idle working set must remain below 30 MB.
-  Repeat this measurement with the extracted release binary.
+  Repeat this measurement with the extracted release binary and label every
+  figure with the binary build/version, target triple (for example
+  `x86_64-pc-windows-msvc`), OS build, launch delay, and test conditions.
 - Verify the tray menu opens and dismisses on outside click; Create, Launch,
   Purge, and Quit work; and running/stopped state and profile disk usage update.
 - Exercise VS Code profile pin/relaunch, separate settings persistence, link/diff,

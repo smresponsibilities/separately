@@ -67,17 +67,23 @@ pub fn apps_dir() -> PathBuf {
         .join("Separately")
 }
 
-pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
-    super::macos_wrapper::Wrapper::new(base, &recipe.id, profile)
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    super::macos_wrapper::Wrapper::new(base, app, profile)
         .ok()?
         .registered_path(dir)
         .ok()
 }
 
-pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
-    if let Ok(wrapper) = super::macos_wrapper::Wrapper::new(base, &recipe.id, profile) {
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    if let Ok(wrapper) = super::macos_wrapper::Wrapper::new(base, app, profile) {
         wrapper.remove(dir);
     }
+}
+
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    launcher_path(base, dir, app, profile)
+        .map(|path| vec![format!("wrapper: {}", path.display())])
+        .unwrap_or_default()
 }
 
 pub fn after_commit(

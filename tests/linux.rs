@@ -693,10 +693,10 @@ fn malformed_launch_options_never_start_an_app_or_fall_back_to_its_default() {
         ),
     ] {
         let result = invoke(&args);
-        assert_eq!(result.status.code(), Some(12), "{args:?}: {result:?}");
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {result:?}");
         let error = String::from_utf8(result.stderr).unwrap();
         assert!(
-            error.contains("INVALID_INPUT") && error.contains(option),
+            error.contains("USAGE") && error.contains(option),
             "{error}"
         );
         assert!(

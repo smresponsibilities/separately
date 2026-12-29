@@ -42,7 +42,7 @@ separately remove claude-desktop work --purge
 </code></pre>
 <h2>Caveats</h2>
 <ul>
-<li>Official Linux build availability varies; not yet tested on a real install</li>
+<li>Official Linux build availability varies; not yet tested on a real install; Claude Desktop does not isolate the external claude CLI - CLAUDE_CONFIG_DIR and the CLI config root stay shared; OS Credential Manager/Keychain entries and extensions/agent state remain outside the profile; for custom-scheme OAuth close other Claude instances during sign-in - an unverified workaround to test</li>
 </ul>
 <p>Source recipe: <code>recipes/claude-desktop.yaml</code>.</p>
 </main>

@@ -76,9 +76,9 @@ fn link_denylist_traversal_and_replace() {
 fn diff_classifies_without_leaking_contents() {
     let h = home("diff");
     let src = home("diff-src");
-    let secret = "CANARY-SECRET-0123456789";
+    let marker = "CANARY-PRIVATE-0123456789";
     let settings = src.join("settings.json");
-    fs::write(&settings, format!("{{\"token\":\"{secret}\"}}")).unwrap();
+    fs::write(&settings, format!("{{\"note\":\"{marker}\"}}")).unwrap();
     assert_eq!(code(&call(&h, &["add", "cursor", "diff"])), 0);
     let linked = link(&h, "diff", "settings.json", src.to_str().unwrap(), &[]);
     assert_eq!(
@@ -92,14 +92,14 @@ fn diff_classifies_without_leaking_contents() {
     assert_eq!(code(&d1), 0, "{}", String::from_utf8_lossy(&d1.stderr));
     let t1 = String::from_utf8_lossy(&d1.stdout).into_owned();
     assert!(t1.contains("\"class\":\"linked\""), "{t1}");
-    assert!(!t1.contains(secret), "contents must not leak");
+    assert!(!t1.contains(marker), "contents must not leak");
 
-    fs::write(&settings, format!("{{\"token\":\"{secret}\",\"b\":2}}")).unwrap();
+    fs::write(&settings, format!("{{\"note\":\"{marker}\",\"b\":2}}")).unwrap();
     let d2 = call(&h, &["diff", "cursor", "diff"]);
     assert_eq!(code(&d2), 0);
     let t2 = String::from_utf8_lossy(&d2.stdout).into_owned();
     assert!(t2.contains("settings.json: linked"), "{t2}");
-    assert!(!t2.contains(secret));
+    assert!(!t2.contains(marker));
 
     let data = h.join("profiles").join("cursor").join("diff").join("data");
     let unlink = call(
@@ -123,7 +123,7 @@ fn diff_classifies_without_leaking_contents() {
     assert!(copied.file_type().is_file());
     assert_eq!(
         fs::read_to_string(&settings).unwrap(),
-        format!("{{\"token\":\"{secret}\",\"b\":2}}"),
+        format!("{{\"note\":\"{marker}\",\"b\":2}}"),
         "the source file is untouched"
     );
 }
@@ -280,7 +280,7 @@ fn explicit_share_selection_never_falls_back_to_every_link() {
         let result = call(&h, &args);
         assert_eq!(
             code(&result),
-            12,
+            2,
             "{args:?}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
@@ -508,4 +508,81 @@ fn link_preserves_foreign_leaf_and_parent_links_and_screens_resolved_sources() {
     assert_eq!(code(&alias), 21, "{alias:?}");
     assert!(!data.join("cosmetic.json").exists());
     assert_eq!(fs::read(h.join("profiles.json")).unwrap(), before);
+}
+
+#[test]
+fn link_refuses_local_state_and_conservative_secret_patterns_without_leaking_values() {
+    let h = home("secret-link");
+    let src = home("secret-link-src");
+    assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
+    let local_state = src.join("Local State");
+    fs::write(&local_state, "{\"os_crypt\":{\"encrypted_key\":\"abc\"}}").unwrap();
+    let refused = link(
+        &h,
+        "work",
+        "Local State",
+        src.to_str().unwrap(),
+        &["--replace"],
+    );
+    assert_eq!(code(&refused), 21, "{}", String::from_utf8_lossy(&refused.stderr));
+    let allowed = link(
+        &h,
+        "work",
+        "Local State",
+        src.to_str().unwrap(),
+        &["--replace", "--unsafe-allow-auth"],
+    );
+    assert_eq!(code(&allowed), 0, "{}", String::from_utf8_lossy(&allowed.stderr));
+    let secret = "ghp_deterministic-secret-value-0123456789";
+    let names = [
+        ("settings.json", format!("{{\"api_key\":\"{secret}\"}}"), "api_key"),
+        ("config.json", format!("{{\"apiKey\":\"{secret}\"}}"), "apiKey"),
+        ("auth.toml", format!("password = \"{secret}\"\n"), "password"),
+        ("env.txt", format!("GITHUB_TOKEN={secret}\n"), "GITHUB_TOKEN"),
+        ("mcp.json", "{\"mcpServers\":{\"x\":{\"command\":\"run\"}}}".to_string(), "mcpServers"),
+    ];
+    for (name, content, rule) in names {
+        fs::write(src.join(name), content).unwrap();
+        for extra in [&[][..], &["--unsafe-allow-auth"][..]] {
+            let got = link(&h, "work", name, src.to_str().unwrap(), extra);
+            assert_eq!(code(&got), 21, "{name}: {}", String::from_utf8_lossy(&got.stderr));
+            let error = String::from_utf8_lossy(&got.stderr).into_owned();
+            assert!(error.contains("secret_detected"), "{error}");
+            assert!(error.contains(&format!("rule: {rule}")), "{error}");
+            assert!(error.contains(name), "{error}");
+            assert!(!error.contains(secret), "secret leaked: {error}");
+            assert!(!error.contains("mcpServers\":{"), "contents leaked: {error}");
+            assert!(!h.join("profiles/cursor/work/data").join(name).exists());
+        }
+    }
+    fs::write(src.join("clean.json"), "{\"theme\":\"dark\",\"note\":\"plain text\"}").unwrap();
+    let clean = link(&h, "work", "clean.json", src.to_str().unwrap(), &[]);
+    assert_eq!(code(&clean), 0, "{}", String::from_utf8_lossy(&clean.stderr));
+}
+
+#[test]
+fn diff_reruns_the_secret_detector_and_redacts_values() {
+    let h = home("secret-diff");
+    let src = home("secret-diff-src");
+    let settings = src.join("settings.json");
+    fs::write(&settings, "{\"theme\":\"dark\"}").unwrap();
+    assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
+    let linked = link(&h, "work", "settings.json", src.to_str().unwrap(), &[]);
+    assert_eq!(code(&linked), 0, "{}", String::from_utf8_lossy(&linked.stderr));
+    let secret = "sk-diff-deterministic-secret-987654321";
+    fs::write(&settings, format!("{{\"api_key\":\"{secret}\"}}")).unwrap();
+    for args in [
+        vec!["diff", "cursor", "work"],
+        vec!["diff", "cursor", "work", "--json"],
+    ] {
+        let out = call(&h, &args);
+        assert_eq!(code(&out), 21, "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(stderr.contains("secret_detected"), "{stderr}");
+        assert!(stderr.contains("settings.json"), "{stderr}");
+        assert!(stderr.contains("rule: api_key"), "{stderr}");
+        assert!(!stderr.contains(secret), "secret leaked: {stderr}");
+        assert!(!stderr.contains("theme"), "contents leaked: {stderr}");
+        assert!(out.stdout.is_empty(), "no partial diff output on secret match");
+    }
 }

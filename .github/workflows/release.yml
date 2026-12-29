@@ -242,7 +242,7 @@ jobs:
             echo "- targets_complete: \`${complete}\`"
             if [ "${#missing[@]}" -gt 0 ]; then echo "- missing assets: \`${missing[*]}\`"; fi
             echo ""
-            echo "| Target | Size (bytes) |"
+            echo "| Target (release build/target triple) | Stripped size (bytes; release profile thin LTO + strip + 1 CGU) |"
             echo "| --- | ---: |"
             for f in dist/size-*.txt; do
               if [ -f "$f" ]; then

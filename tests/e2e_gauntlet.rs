@@ -449,13 +449,9 @@ fn ignored_host_path(path: &Path) -> bool {
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // Only OS-managed caches and registry hives. Third-party app paths
+        // remain part of the strict host-home delta.
         for marker in [
-            "/appdata/local/microsoft/windows/notifications/",
-            "/appdata/local/microsoft/windows/powershell/",
-            "/appdata/local/microsoft/windows/webcache/",
-            "/appdata/local/microsoft/windows/caches/",
-            "/appdata/local/microsoft/windows/usrclass.dat",
-            "/appdata/local/microsoft/windows/explorer/",
             "/appdata/locallow/microsoft/cryptneturlcache/",
             "/appdata/roaming/microsoft/spelling/",
         ] {
@@ -469,23 +465,22 @@ fn ignored_host_path(path: &Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        let text = path.to_string_lossy();
-        for component in text.split('/') {
-            if matches!(
-                component,
-                "Biome"
-                    | "Knowledge"
-                    | "Daemon Containers"
-                    | "Containers"
-                    | "Application Scripts"
-                    | "Assistant"
-                    | "Saved Application State"
-                    | "Group Containers"
-                    | "Metadata"
-            ) || component.starts_with("com.apple.")
-            {
+        let text = format!("{}/", path.to_string_lossy());
+        for marker in [
+            "/Library/Biome/",
+            "/Library/DuetExpertCenter/",
+            "/Library/Trial/",
+            "/Library/AppleMediaServices/",
+        ] {
+            if text.contains(marker) {
                 return true;
             }
+        }
+        if path
+            .components()
+            .any(|component| component.as_os_str().to_string_lossy().starts_with("com.apple."))
+        {
+            return true;
         }
     }
     let _ = path;

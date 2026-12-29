@@ -21,6 +21,7 @@ mod profile_template;
 mod proxy;
 mod recipes;
 mod runtime_marker;
+mod secret_scan;
 mod tray;
 mod vscode;
 
@@ -1468,11 +1469,40 @@ fn add_profile_with(
         // Nothing was committed to the catalog by this attempt. Remove only
         // its verified native launcher and owned files, not any other writer.
         pending.verify()?;
-        platform::remove_launcher(&base, &dir, &recipe, profile);
+        platform::remove_launcher(&base, &dir, &recipe.id, profile);
         pending.rollback()?;
         return Err(f);
     }
     Ok(dir)
+}
+
+pub fn remove_preview(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    purge: bool,
+) -> Result<Vec<String>, Failure> {
+    // Strictly read-only: no catalog lease, no marker, no directory creation,
+    // no registry writes, and no launcher or backup mutation.
+    let entries = catalog::read_only(base)?;
+    let key = (app.to_string(), profile.to_string());
+    if !entries.contains_key(&key) {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
+    }
+    let dir = profile_dir(base, app, profile);
+    if purge {
+        // Validate the same anchored directory chain the real purge checks.
+        let _ = profile_purge::Guard::capture(base, app, profile)?;
+    }
+    let mut lines = vec![
+        format!("catalog: {app}/{profile}"),
+        format!("profile: {}", dir.display()),
+    ];
+    if purge {
+        lines.push(format!("data: {}", dir.join("data").display()));
+    }
+    lines.extend(platform::removal_preview(base, &dir, app, profile));
+    Ok(lines)
 }
 
 pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Result<(), Failure> {
@@ -1495,7 +1525,6 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
             return Err(Failure::ProfileLocked { profile: dir, pids });
         }
     }
-    let recipe = find_recipe(app)?;
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
@@ -1509,7 +1538,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
                 // Cleanup reads the moved profile's ownership receipt. A
                 // failure before quarantine leaves its launcher byte-for-byte
                 // intact, so restoring the catalog also restores usability.
-                platform::remove_launcher(base, quarantined, &recipe, profile);
+                platform::remove_launcher(base, quarantined, app, profile);
             }) {
                 Ok(()) => (),
                 Err(profile_purge::EraseError::Unchanged(f)) => {
@@ -1519,7 +1548,7 @@ pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Res
                 Err(profile_purge::EraseError::Quarantined(f)) => return Err(f),
             }
         } else if checked.present() {
-            platform::remove_launcher(base, &dir, &recipe, profile);
+            platform::remove_launcher(base, &dir, app, profile);
         }
     }
     Ok(())
@@ -1681,11 +1710,18 @@ fn build_launch_command(
             reason: recipe.reason.clone(),
         });
     }
-    // Previews resolve an explicit path against the caller's directory,
-    // but keep working for a proposed executable that is not installed yet.
-    let binary_path = binary_path.map(absolute_launch_path).transpose()?;
+    // Previews resolve an installed candidate for consistency with `run`.
+    // An explicit path still resolves against the caller's directory and may
+    // name an executable that is not installed yet.
+    let explicit = binary_path.map(absolute_launch_path).transpose()?;
+    let selected = match explicit {
+        Some(path) => Some(path),
+        None => platform::resolve(recipe)
+            .0
+            .and_then(|found| absolute_launch_path(&found).ok()),
+    };
     if recipe.id == "vscode" {
-        vscode::check_profile_data_override(binary_path.as_deref())?;
+        vscode::check_profile_data_override(selected.as_deref())?;
     }
     let mut dir = profile_dir(base, &recipe.id, profile).join("data");
     // Linux Telegram's legacy importer reads and removes files relative to
@@ -1698,7 +1734,7 @@ fn build_launch_command(
     } else {
         None
     };
-    let exe = match binary_path {
+    let exe = match selected {
         // The bubblewrap plan uses UTF-8 arguments for its read-only bind and
         // target. Refuse rather than rendering a different filesystem path.
         Some(path) if sandbox => {
@@ -2016,7 +2052,7 @@ pub fn write_launcher(
         source: error.to_string(),
     })?;
     platform::after_commit(base, &dir, recipe, profile)?;
-    platform::launcher_path(base, &dir, recipe, profile).ok_or_else(|| {
+    platform::launcher_path(base, &dir, &recipe.id, profile).ok_or_else(|| {
         Failure::PartialSetupRolledBack {
             step: "read launcher registration".into(),
             source: "launcher registration is missing".into(),
@@ -2270,7 +2306,7 @@ pub fn plan_json(
         } else {
             "launcher"
         };
-        match platform::launcher_path(base, &dir, recipe, profile) {
+        match platform::launcher_path(base, &dir, &recipe.id, profile) {
             Some(path) => format!(",\"{field}\":\"{}\"", json_escape(&path.to_string_lossy())),
             None => format!(",\"{field}\":null"),
         }
@@ -2390,6 +2426,17 @@ pub fn oauth_run_warning(base: &Path, recipe: &Recipe, profile: &str) -> Option<
 /// The single launch path: resolves the binary, takes the live-profile guard,
 /// builds the same plan as `plan --dry-run`, holds the process job, starts the
 /// window stamper and D-Bus proxy where supported, and waits for the app.
+/// Maps a launched app's raw exit status out of Separately's own failure-code
+/// range so scripts can tell an app exit from a Separately failure. See
+/// docs/failure-model.md ("Child exit codes").
+pub fn app_exit_code(status: i32) -> i32 {
+    if status == 2 || (10..=33).contains(&status) {
+        status + 64
+    } else {
+        status
+    }
+}
+
 pub fn launch_profile(
     base: &Path,
     recipe_id: &str,
@@ -2482,7 +2529,7 @@ pub fn launch_profile(
     #[cfg(target_os = "windows")]
     let window_watch = if stamping {
         let dir = profile_dir(base, &recipe.id, profile);
-        platform::registered_app_id(base, &dir, &recipe, profile)
+        platform::registered_app_id(base, &dir, &recipe.id, profile)
             .and_then(|id| job.watch_windows(&id, &dir.join("icon.ico")))
     } else {
         None
@@ -2596,6 +2643,7 @@ fn is_auth_path(recipe: &Recipe, rel: &str) -> bool {
         "keyring",
         "tokens",
         "credentials",
+        "local state",
     ];
     if banned.iter().any(|b| lower.contains(b)) {
         return true;
@@ -2723,6 +2771,7 @@ pub fn link_profile(
             source,
             entry.links.get(name).map(Path::new),
             opts.replace,
+            name,
         )?);
     }
     config_link::validate_relationships(&edits, &data)?;
@@ -2824,6 +2873,20 @@ pub fn diff_profile(base: &Path, app: &str, profile: &str, json: bool) -> Result
         }
     }
     names.sort();
+    for name in &names {
+        let Some(relative) = clean_rel(name) else {
+            continue;
+        };
+        let registered = entry.links.get(name).map(Path::new);
+        let default_source = source_root.join(&relative);
+        drift::secret_check(
+            base,
+            name,
+            &data.join(&relative),
+            registered.unwrap_or(&default_source),
+            registered.is_some(),
+        )?;
+    }
     let rows: Vec<_> = names
         .iter()
         .map(|name| {

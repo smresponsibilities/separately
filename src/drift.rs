@@ -1,7 +1,7 @@
-use crate::{config_unlink, sha256_hex};
+use crate::{config_unlink, secret_scan, sha256_hex, Failure};
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -184,4 +184,58 @@ fn compare(
 
 pub(super) fn inspect(base: &Path, target: &Path, source: &Path, registered: bool) -> Drift {
     compare(base, target, source, registered).unwrap_or_else(Drift::skipped)
+}
+
+/// Re-runs the conservative credential detector on the profile leaf and its
+/// source. Only the relative path, `secret_detected`, and the rule name leave
+/// this function; file contents and matched values are never returned.
+pub(super) fn secret_check(
+    base: &Path,
+    name: &str,
+    target: &Path,
+    source: &Path,
+    registered: bool,
+) -> Result<(), Failure> {
+    let violation = |rule: &str| Failure::IsolationBreachRisk {
+        path: PathBuf::from(name.replace('\\', "/")),
+        why: format!("secret_detected (rule: {rule})"),
+    };
+    let target_meta = match config_unlink::inspect(base, target) {
+        Ok(meta) => meta,
+        Err(_) => return Ok(()),
+    };
+    let mut paths: Vec<&Path> = Vec::new();
+    if let Some(meta) = &target_meta {
+        if meta.is_symlink() {
+            if registered
+                && fs::read_link(target)
+                    .ok()
+                    .is_some_and(|actual| config_unlink::same_link_destination(&actual, source))
+            {
+                paths.push(source);
+            }
+        } else if !config_unlink::redirected(meta) {
+            paths.push(target);
+        }
+    }
+    if registered {
+        paths.push(source);
+    } else if matches!(
+        config_unlink::inspect(base, source),
+        Ok(Some(meta)) if meta.is_file() && !config_unlink::redirected(&meta)
+    ) {
+        paths.push(source);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for path in paths {
+        if !seen.insert(path.to_string_lossy().into_owned()) {
+            continue;
+        }
+        if let Some(text) = secret_scan::read_text_for_scan(path) {
+            if let Some(rule) = secret_scan::detect_rule(&text) {
+                return Err(violation(rule));
+            }
+        }
+    }
+    Ok(())
 }

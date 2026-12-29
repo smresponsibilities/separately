@@ -63,6 +63,19 @@ pub(super) fn snapshot(base: &Path) -> Result<Entries, String> {
     })
 }
 
+/// A dry-run preview must not create a lease, a marker, or a corruption backup.
+pub(super) fn read_only(base: &Path) -> Result<Entries, Failure> {
+    match inspect(base) {
+        Ok(entries) => Ok(entries),
+        Err(SnapshotError::Unavailable(failure)) => Err(failure),
+        Err(SnapshotError::Corrupt { cause, .. }) => Err(Failure::StoreCorrupt {
+            path: store_path(base),
+            backup: store_path(base),
+            why: format!("{cause} (dry-run did not back up or replace the store)"),
+        }),
+    }
+}
+
 pub(super) fn load(base: &Path) -> Result<Entries, Failure> {
     match inspect(base) {
         Ok(entries) => Ok(entries),

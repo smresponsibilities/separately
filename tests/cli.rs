@@ -131,11 +131,12 @@ fn malformed_profile_edits_leave_catalog_and_data_unchanged() {
         let bytes = std::fs::read(&marker).ok();
         assert_eq!(
             code(&result),
-            12,
+            2,
             "{args:?}: {}; data retained: {}",
             stderr(&result),
             bytes.is_some()
         );
+        assert!(stderr(&result).contains("error[USAGE]"), "{args:?}");
         assert_eq!(bytes.as_deref(), Some(b"private fixture data".as_slice()));
         assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog);
         assert!(!h.join("profiles/cursor/new").exists());
@@ -443,6 +444,203 @@ fn purge_refuses_running_profile_exits_30() {
     let out = call(&h, &["remove", "cursor", "locked", "--purge"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!dir.exists());
+}
+
+#[test]
+fn purge_dry_run_is_read_only_and_lists_exact_targets() {
+    let h = home("purge-dry-run");
+    assert_eq!(code(&call(&h, &["add", "cursor", "alpha"])), 0);
+    let dir = h.join("profiles/cursor/alpha");
+    let data_file = dir.join("data/account-state");
+    std::fs::write(&data_file, b"profile data").unwrap();
+    let catalog = std::fs::read(h.join("profiles.json")).unwrap();
+    let before_entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    let out = call(&h, &["remove", "cursor", "alpha", "--purge", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains(&format!("profile: {}", dir.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("data: {}", dir.join("data").display())),
+        "{text}"
+    );
+    #[cfg(windows)]
+    {
+        assert!(text.contains("alpha.lnk") || text.contains("cursor-alpha.lnk"), "{text}");
+        assert!(
+            text.contains(r"registry: HKCU\Software\Classes\AppUserModelId\Separately.StoreV1.cursor.alpha."),
+            "{text}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    assert!(text.contains("wrapper: "), "{text}");
+    #[cfg(target_os = "linux")]
+    assert!(text.contains("launcher: "), "{text}");
+    assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog);
+    assert_eq!(std::fs::read(&data_file).unwrap(), b"profile data");
+    let after_entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(before_entries.len(), after_entries.len());
+    assert!(!h.join("store.lock").exists(), "dry-run created a store marker");
+    assert!(!std::fs::read_dir(&h).unwrap().flatten().any(|entry| entry
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".separately-purge-")));
+    let removed = call(&h, &["remove", "cursor", "alpha", "--purge"]);
+    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
+    assert!(!dir.exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn purge_dry_run_and_purge_preserve_external_canary_dirs() {
+    let h = home("purge-dry-run-redirect");
+    let outside = home("purge-dry-run-redirect-outside");
+    assert_eq!(code(&call(&h, &["add", "cursor", "alpha"])), 0);
+    let dir = h.join("profiles/cursor/alpha");
+    let data = dir.join("data");
+    std::fs::write(data.join("owned.txt"), b"owned").unwrap();
+    let canary = outside.join("canary.txt");
+    std::fs::write(&canary, b"external canary").unwrap();
+    std::fs::rename(&data, dir.join("original-data")).unwrap();
+    link_dir(&outside, &data);
+    let catalog = std::fs::read(h.join("profiles.json")).unwrap();
+    let preview = call(&h, &["remove", "cursor", "alpha", "--purge", "--dry-run"]);
+    assert_eq!(code(&preview), 0, "{}", stderr(&preview));
+    let text = String::from_utf8_lossy(&preview.stdout).into_owned();
+    assert!(text.contains(&format!("profile: {}", dir.display())), "{text}");
+    assert_eq!(std::fs::read(&canary).unwrap(), b"external canary");
+    assert_eq!(std::fs::read(&data.join("owned.txt")).unwrap(), b"owned");
+    assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog);
+    let purged = call(&h, &["remove", "cursor", "alpha", "--purge"]);
+    assert_eq!(code(&purged), 0, "{}", stderr(&purged));
+    assert!(!dir.exists());
+    assert_eq!(std::fs::read(&canary).unwrap(), b"external canary");
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        1,
+        "purge followed a nested symlink or junction"
+    );
+}
+
+#[test]
+fn remove_works_after_a_local_recipe_is_deleted() {
+    let h = home("remove-missing-recipe");
+    let recipes = h.join("recipes");
+    std::fs::create_dir_all(&recipes).unwrap();
+    let recipe = recipes.join("local-app.yaml");
+    std::fs::write(
+        &recipe,
+        "schema: 1\nid: local-app\nname: Local App\nstatus: untested\noauth_mode: none\n\
+         detect:\n  linux: [/opt/local-app]\n  macos: [/Applications/Local App.app]\n  windows: ['C:\\Local App\\Local.exe']\n\
+         executables:\n  linux: [local-app]\n  macos: [/Applications/Local App.app/Contents/MacOS/Local]\n  windows: [Local.exe]\n\
+         verification:\n  tier: untested\n  verified_os: []\n  last_verified: null\n",
+    )
+    .unwrap();
+    let with_recipes = |args: &[&str]| {
+        bin()
+            .args(args)
+            .env("SEPARATELY_HOME", &h)
+            .env("XDG_DATA_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &h)
+            .env("SEPARATELY_RECIPES_DIR", &recipes)
+            .output()
+            .unwrap()
+    };
+    for name in ["work", "home"] {
+        let added = with_recipes(&["add", "local-app", name]);
+        assert_eq!(code(&added), 0, "{}", stderr(&added));
+    }
+    std::fs::remove_file(&recipe).unwrap();
+    let preview = with_recipes(&["remove", "local-app", "work", "--purge", "--dry-run"]);
+    assert_eq!(code(&preview), 0, "{}", stderr(&preview));
+    let removed = with_recipes(&["remove", "local-app", "work", "--purge"]);
+    assert_eq!(code(&removed), 0, "{}", stderr(&removed));
+    assert!(!h.join("profiles/local-app/work").exists());
+    let retained = with_recipes(&["remove", "local-app", "home"]);
+    assert_eq!(code(&retained), 0, "{}", stderr(&retained));
+    assert!(h.join("profiles/local-app/home/data").is_dir());
+    assert!(separately::load_store(&h).unwrap().is_empty());
+}
+
+#[test]
+fn child_exit_codes_do_not_collide_with_separately_failure_codes() {
+    let h = home("child-exit-codes");
+    assert_eq!(code(&call(&h, &["add", "cursor", "alpha"])), 0);
+    let canary = common::canary_app();
+    let run = |exit_code: &str| {
+        bin()
+            .args([
+                "run",
+                "cursor",
+                "alpha",
+                "--binary-path",
+                canary.to_str().unwrap(),
+            ])
+            .env("SEPARATELY_HOME", &h)
+            .env("XDG_DATA_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &h)
+            .env("CANARY_EXIT_CODE", exit_code)
+            .output()
+            .unwrap()
+    };
+    let colliding = run("10");
+    assert_eq!(code(&colliding), 74, "{}", stderr(&colliding));
+    assert!(
+        stderr(&colliding).contains("launched app exited with status 10"),
+        "{}",
+        stderr(&colliding)
+    );
+    assert!(!stderr(&colliding).contains("error["), "{}", stderr(&colliding));
+    let non_colliding = run("5");
+    assert_eq!(code(&non_colliding), 5, "{}", stderr(&non_colliding));
+    assert!(!stderr(&non_colliding).contains("launched app exited with status"));
+}
+
+#[test]
+fn commands_reject_unknown_flags_and_extra_positional_arguments() {
+    let h = home("cli-fail-closed");
+    assert_eq!(code(&call(&h, &["add", "cursor", "work"])), 0);
+    let canary = common::canary_app();
+    let canary_text = canary.to_string_lossy().into_owned();
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["list", "--bogus"],
+        vec!["list", "extra"],
+        vec!["list-recipes", "--bogus"],
+        vec!["doctor", "--bogus"],
+        vec!["doctor", "--probe-env", "extra"],
+        vec!["tray", "--bogus"],
+        vec!["diff", "cursor", "work", "--bogus"],
+        vec!["diff", "cursor", "work", "extra"],
+        vec!["docs-gen", "--bogus"],
+        vec!["docs-gen", "extra"],
+        vec!["plan", "cursor", "work", "--sandbxo"],
+        vec!["run", "cursor", "work", "--dry-run", "--sandbxo"],
+        vec!["run", "cursor", "work", "extra", "--dry-run"],
+        vec!["remove", "cursor", "work", "--dry-run", "--bogus"],
+        vec!["wrapper-refresh", "cursor", "work", "extra"],
+        vec!["--version", "extra"],
+        vec!["--help", "extra"],
+        vec!["probe", canary_text.as_str(), "--bogus"],
+        vec!["probe", canary_text.as_str(), "--verify", "extra"],
+        vec!["probe", canary_text.as_str(), "--verify", "--report", "a.json", "extra"],
+    ];
+    let catalog = std::fs::read(h.join("profiles.json")).unwrap();
+    for args in cases {
+        let out = call(&h, &args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("error[USAGE]"), "{args:?}: {}", stderr(&out));
+        assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog, "{args:?}");
+    }
 }
 
 #[test]
@@ -988,6 +1186,11 @@ fn purge_refuses_redirected_profiles_root_without_touching_catalog_or_foreign_by
     std::fs::write(&sentinel, b"unrelated profile").unwrap();
     link_dir(&foreign, &profiles);
     let catalog = std::fs::read(base.join("profiles.json")).unwrap();
+
+    let preview = call(&base, &["remove", "cursor", "alpha", "--purge", "--dry-run"]);
+    assert_eq!(code(&preview), 21, "{}", stderr(&preview));
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"unrelated profile");
+    assert_eq!(std::fs::read(base.join("profiles.json")).unwrap(), catalog);
 
     let refused = call(&base, &["remove", "cursor", "alpha", "--purge"]);
     assert_eq!(code(&refused), 21, "{}", stderr(&refused));

@@ -66,8 +66,14 @@ function Assert-Installed([string]$ExpectedVersion, [string]$ExpectedExeHash) {
     }
     $versioned
 }
-function Assert-CanaryPlan([string]$Name) {
-    $plan = (Invoke-Checked $shim @('plan', $appId, $Name, '--json') | Out-String) | ConvertFrom-Json
+function Assert-CanaryPlan([string]$Name, [switch]$LegacyPreview) {
+    $planArgs = @('plan', $appId, $Name, '--json')
+    if ($LegacyPreview) {
+        # Published v0.3.0 prints the recipe candidate instead of resolving it;
+        # pin the fixture explicitly for the baseline preview only.
+        $planArgs += @('--binary-path', $Canary)
+    }
+    $plan = (Invoke-Checked $shim $planArgs | Out-String) | ConvertFrom-Json
     $expectedData = Join-Path $env:SEPARATELY_HOME "profiles\$appId\$Name\data"
     if (-not [string]::Equals([IO.Path]::GetFullPath($plan.binary), $Canary, [StringComparison]::OrdinalIgnoreCase) -or
         -not [string]::Equals([IO.Path]::GetFullPath($plan.data_dir), $expectedData, [StringComparison]::OrdinalIgnoreCase)) {
@@ -208,7 +214,7 @@ verification:
     Set-Content -LiteralPath (Join-Path $env:SEPARATELY_RECIPES_DIR 'package-canary.yaml') -Value $recipe -Encoding utf8NoBOM
     foreach ($name in @('work', 'home')) {
         Invoke-Checked $shim @('add', $appId, $name) | Write-Host
-        if ($upgrade) { Assert-CanaryPlan $name }
+        if ($upgrade) { Assert-CanaryPlan $name -LegacyPreview }
         $dir = Join-Path $env:SEPARATELY_HOME "profiles\$appId\$name"
         $settings = Join-Path $dir 'data\settings.json'
         $tokenPath = Join-Path $dir 'data\token.txt'

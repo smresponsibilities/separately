@@ -9,6 +9,7 @@ Every failure maps to one code and one remediation line on stderr. Success print
 | Code | Class | Behaviour |
 | --- | --- | --- |
 | `0` | Success | Action completed *and* verified |
+| `2` | `USAGE` | CLI argument syntax error: unknown or duplicate option, missing or empty option value, or unexpected positional argument; printed to stderr with a hint |
 | `10` | `BINARY_NOT_FOUND` | App not at the recipe's paths; print checked paths + `--binary-path` hint |
 | `11` | `ENV_UNSUPPORTED` | Missing `bwrap`, restricted `CONFIG_USER_NS`/AppArmor userns, missing Win32 shell API. Never fall back to unsandboxed launch |
 | `12` | `INVALID_INPUT` | Recipe schema violation (names the field and the line), unknown app id, bad profile slug, missing or duplicate profile |
@@ -22,6 +23,16 @@ Every failure maps to one code and one remediation line on stderr. Success print
 | `31` | `PARTIAL_SETUP_ROLLED_BACK` | Shortcut, icon, or `profiles.json` write failed mid-create; all artifacts from that attempt were removed |
 | `32` | `LAUNCHER_UNVERIFIED` | Existing Linux menu did not match its registration; refresh leaves it alone |
 | `33` | `LAUNCHER_REFRESH_PENDING` | Verified Linux menu was replaced, but its ownership update could not be finalized; repeat the explicit refresh |
+
+`error[CLASS]` lines with one of those exit codes are Separately's own failures.
+`separately run` returns a launched app's exit status unchanged unless the app
+exits with `2` or one of Separately's failure codes (`10`–`13`, `20`–`24`,
+`30`–`33`); those colliding child codes are mapped to `code + 64` (for example
+an app exit `10` becomes `74`), and `run` prints
+`note: launched app exited with status 10; returning 74 ...` on stderr. This
+keeps the failure-code range unambiguous for scripts and the tray while still
+avoiding a silent collision. A child code outside that reserved set (`1`, `5`,
+etc.) is passed through unchanged.
 
 Codes are part of the public interface: scripts and the tray branch on them, so they are never renumbered. New classes take new codes. `2` is reserved for CLI usage errors.
 
@@ -56,11 +67,14 @@ impl Failure {
 
 - **Validate launch options before starting the app.** `plan` and `run`
   reject unknown or repeated options and missing `--binary-path` values
-  with `12 INVALID_INPUT`. A misspelled `--sandbox` cannot fall back to a
-  regular launch. `run --json` requires `--dry-run`.
+  with exit `2` (`USAGE`). A misspelled `--sandbox` cannot fall back to a
+  regular launch. `run --json` requires `--dry-run`. Commands that take no
+  options (`list`, `list-recipes`, `tray`) and commands with a fixed option
+  set reject unknown flags and extra positional arguments with exit `2`
+  instead of silently ignoring them.
 - **Reject ambiguous profile edits before changing data.** `add`, `remove`,
   `link`, `unlink`, and `ack-oauth` reject unknown, repeated, or incomplete
-  options with `12 INVALID_INPUT`. Accept both `--share path` and
+  options with exit `2` (`USAGE`). Accept both `--share path` and
   `--share=path`. Only omitting `--share` acts on the default share set
   (`link`) or all registered links (`unlink`); an empty selection never
   broadens an edit.
@@ -75,7 +89,10 @@ impl Failure {
   `add` refuses an existing unregistered profile directory or link with
   `21 RETAINED_PROFILE` before staging. Choose a different name or archive the
   retained folder first. A regular blocking file still returns exit `31`.
-- **Bounded `--purge`.** Canonicalize before deleting, then assert the path is strictly nested under `separately_data_root/profiles/<app>/<profile>/` and is never `$HOME`, `%APPDATA%`, or a symlink resolving outside the managed root.
+- **Bounded `--purge`.** Canonicalize before deleting, then assert the path is strictly nested under `separately_data_root/profiles/<app>/<profile>/` and is never `$HOME`, `%APPDATA%`, or a symlink resolving outside the managed root. `remove <app> <profile> --purge --dry-run` validates the same anchored directory chain and prints exact profile/data paths, the native launcher or shortcut path, and the Windows `HKCU\Software\Classes\AppUserModelId\...` key without creating a lock, marker, backup, directory, or registry value.
+- **Conservative shared-configuration reuse.** `link` canonicalizes both sides, rejects symlinks and Windows reparse points that escape the allowed root (`FILE_ATTRIBUTE_REPARSE_POINT`, exit `21`), reads source contents from the opened file handle, rejects credential-like text/JSON patterns before staging, and re-verifies identity, length, mtime, and SHA-256 immediately after link creation; a swap or mid-operation mutation rolls back with exit `21`. `diff` re-runs the same detector and prints only `secret_detected`, the relative path, and the rule category (never contents or values). A persistent link cannot guarantee future safety: editing the shared source later can add secrets, so run `diff` or `unlink --copy` first.
+- **Removal survives a deleted local recipe.** `remove` and `remove --purge` use the persisted profile catalog entry and store-bound native launcher identity, so a profile created from a local recipe remains removable after that YAML file is deleted.
+- **Schema mirrors the validator.** `schemas/recipe-v1.schema.json` requires `detect` and `executables` (non-empty) for supported recipes and a non-empty `reason` for `status: unsupported`, matching the Rust parser's fail-closed rules.
 - **Crash and orphan hygiene.** `--die-with-parent` for `bwrap`, Job Objects (or process-handle waits) for the Windows stamper, lifecycle-bound `xdg-dbus-proxy`. Killing a profile or crashing `separately` leaves no ghost processes.
 - **Upstream drift.** When an app moves its executable (Squirrel/MSIX versioned paths such as `app-1.0.9xxx`), catch the stale cached path on launch, re-run the locator once, update the cache, and only fail with `10` if re-discovery also misses.
 
@@ -130,4 +147,4 @@ for a legacy installation or replaces only the executable of an owned wrapper
 in place. A busy profile, symlinked data root, or foreign/stale ownership
 receipt is refused. It does not rewrite the profile catalog or its data.
 
-All planned SEP-010 through SEP-043 items are implemented; the remaining gaps are evidence gaps, not missing commands: the SEP-014 window stamper matches windows whose owning PID is in the profile's job object, so a shell-activated MSIX process that leaves the job is not matched by command line yet, and the tray UI's idle RSS target needs measuring on a desktop session. `separately tray` exits `11` without a tray host (no macOS menu bar, Win32 shell failure, or Linux session bus / StatusNotifierWatcher) and its Launch, Purge and Create actions call the same core functions as the CLI.
+All planned SEP-010 through SEP-043 items are implemented; the remaining gaps are evidence gaps, not missing commands: the SEP-014 window stamper matches windows whose owning PID is in the profile's job object, so a shell-activated MSIX process that leaves the job is not matched by command line yet. The tray idle Working Set was measured on GitHub-hosted Windows Server 2025 (`windows-latest`, Windows Server 2025 Datacenter Build 26100 AMD64) with the v0.3.0 release `separately.exe` build (`x86_64-pc-windows-msvc`, rehearsal run 51696334119) at 5 seconds after launch: 9.37 MB Working Set (gate under 30 MB) and 1.52 MB Private in [docs/verification/2026-12-windows-ci.md](verification/2026-12-windows-ci.md); a physical Windows 11 desktop-session measurement remains part of the release checklist. `separately tray` exits `11` without a tray host (no macOS menu bar, Win32 shell failure, or Linux session bus / StatusNotifierWatcher) and its Launch, Purge and Create actions call the same core functions as the CLI.

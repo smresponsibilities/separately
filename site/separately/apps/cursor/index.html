@@ -48,7 +48,7 @@ separately remove cursor work --purge
 </code></pre>
 <h2>Caveats</h2>
 <ul>
-<li>Electron user-data-dir isolation; not yet tested on a real install</li>
+<li>Electron user-data-dir isolation; not yet tested on a real install; extensions shared through link and agent state remain outside the profile; OS Credential Manager/Keychain entries are not isolated; for custom-scheme OAuth close other Cursor instances during sign-in - an unverified workaround to test</li>
 </ul>
 <p>Source recipe: <code>recipes/cursor.yaml</code>.</p>
 </main>

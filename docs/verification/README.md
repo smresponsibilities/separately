@@ -29,10 +29,11 @@ its existing verification tier.
 - SmartScreen/Defender prompt and outcome:
 - `separately --version` / `separately doctor`:
 - Tray binary tested (release zip or local build):
+- Tray measurement build, target triple, and test conditions (OS edition/build, launch delay, interaction):
 - Tray menu, outside-click dismissal, Create, Launch, Purge, Quit:
 - Running/stopped state and disk-usage updates:
-- Idle WorkingSet64 after 5 seconds (MB; gate is under 30 MB):
-- Idle PrivateMemorySize64 after 5 seconds (MB):
+- Idle WorkingSet64 after 5 seconds (MB; gate is under 30 MB; label with build, target triple, and test conditions):
+- Idle PrivateMemorySize64 after 5 seconds (MB; same build/target/conditions label):
 - Evidence links or file paths:
 
 ## App results

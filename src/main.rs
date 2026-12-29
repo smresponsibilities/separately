@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 fn usage(help: bool) -> ! {
-    let text = "separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately list-recipes\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run [--json]] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately probe <path> --verify [--timeout <secs>] [--keep-workdir] [--try-strategies] [--write [path]] [--id <slug>] [--report <path>] [--progress-json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge]\n  separately wrapper-refresh <app> <profile> (Linux/macOS)\n  separately doctor [--probe-env]\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version";
+    let text = "separately — run the same desktop app twice with separate profiles\n\nUSAGE:\n  separately list\n  separately list-recipes\n  separately add <app> <profile> [--badge <colour>] [--proxy <url>]\n  separately plan <app> <profile> [--json] [--sandbox] [--binary-path <path>]\n  separately run <app> <profile> [--dry-run [--json]] [--sandbox] [--stamp-windows] [--binary-path <path>]\n  separately link <app> <profile> [--share <paths>] [--source <dir>] [--replace] [--unsafe-allow-auth]\n  separately unlink <app> <profile> [--share <paths>] [--copy]\n  separately diff <app> <profile> [--json]\n  separately probe <path> [--json]\n  separately probe <path> --verify [--timeout <secs>] [--keep-workdir] [--try-strategies] [--write [path]] [--id <slug>] [--report <path>] [--progress-json]\n  separately ack-oauth <app> <profile>\n  separately remove <app> <profile> [--purge] [--dry-run]\n  separately wrapper-refresh <app> <profile> (Linux/macOS)\n  separately doctor [--probe-env]\n  separately docs-gen [--out <dir>] [--check]\n  separately tray\n  separately --version";
     if help {
         println!("{text}");
         exit(0)
@@ -13,51 +13,185 @@ fn usage(help: bool) -> ! {
     }
 }
 
-fn flag(args: &[String], name: &str) -> bool {
-    args.iter().any(|a| a == name)
-}
-
-fn value(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
-}
-
-#[derive(Default)]
-struct ProbeOutputArgs<'a> {
-    // Absent: print YAML. Present without a path: use the default recipe file.
-    write: Option<Option<&'a str>>,
-    report: Option<&'a str>,
-}
-
-fn parse_probe_outputs(args: &[String]) -> Result<ProbeOutputArgs<'_>, Failure> {
-    let invalid = |message| Failure::InvalidInput {
-        field: "probe output options".into(),
+fn only_flags(
+    command: &'static str,
+    args: &[String],
+    allowed: &[&str],
+) -> Result<std::collections::BTreeSet<String>, Failure> {
+    let invalid = |message: String| Failure::InvalidInput {
+        field: format!("{command} options"),
         line: 0,
         message,
     };
-    let mut out = ProbeOutputArgs::default();
-    let mut args = args.iter().map(String::as_str).peekable();
-    while let Some(arg) = args.next() {
+    let mut seen = std::collections::BTreeSet::new();
+    for arg in args {
+        if !arg.starts_with("--") || arg.contains('=') {
+            return Err(invalid(format!("unexpected argument {arg:?}")));
+        }
+        if !allowed.contains(&arg.as_str()) {
+            return Err(invalid(format!("unknown option {arg:?}")));
+        }
+        if !seen.insert(arg.clone()) {
+            return Err(invalid(format!("duplicate option {arg:?}")));
+        }
+    }
+    Ok(seen)
+}
+
+fn usage_error(f: Failure) -> ! {
+    eprintln!("error[USAGE]: {f}");
+    eprintln!("hint: run 'separately --help' for usage");
+    exit(2)
+}
+
+#[derive(Default)]
+struct ProbeCliOptions {
+    json: bool,
+    verify: bool,
+    try_strategies: bool,
+    progress_json: bool,
+    keep_workdir: bool,
+    timeout: Option<String>,
+    id: Option<String>,
+    // Absent: print YAML. Present without a path: use the default recipe file.
+    write: Option<Option<String>>,
+    report: Option<String>,
+}
+
+fn parse_probe_args(args: &[String]) -> Result<ProbeCliOptions, Failure> {
+    let invalid = |message: String| Failure::InvalidInput {
+        field: "probe options".into(),
+        line: 0,
+        message,
+    };
+    let tokens: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = ProbeCliOptions::default();
+    let mut index = 0;
+    while index < tokens.len() {
+        let arg = tokens[index];
+        index += 1;
         let (flag, inline) = match arg.split_once('=') {
             Some((name, value)) => (name, Some(value)),
             None => (arg, None),
         };
-        if !matches!(flag, "--write" | "--report") {
-            continue;
+        if !flag.starts_with("--") {
+            return Err(invalid(format!("unexpected argument {arg:?}")));
         }
-        let path = inline.or_else(|| args.next_if(|arg| !arg.starts_with("--")));
-        if path.is_some_and(|path| path.trim().is_empty()) {
-            return Err(invalid(format!("{flag} needs a non-empty output filename")));
+        if !seen.insert(flag.to_string()) {
+            return Err(invalid(format!("duplicate option {flag:?}")));
         }
         match flag {
-            "--write" if out.write.is_none() => out.write = Some(path),
-            "--report" if out.report.is_none() => {
-                out.report =
-                    Some(path.ok_or_else(|| invalid("--report needs an output filename".into()))?);
+            "--json" | "--verify" | "--try-strategies" | "--progress-json" | "--keep-workdir" => {
+                if inline.is_some() {
+                    return Err(invalid(format!("{flag} does not take a value")));
+                }
+                match flag {
+                    "--json" => out.json = true,
+                    "--verify" => out.verify = true,
+                    "--try-strategies" => out.try_strategies = true,
+                    "--progress-json" => out.progress_json = true,
+                    _ => out.keep_workdir = true,
+                }
             }
-            _ => return Err(invalid(format!("duplicate output option {flag}"))),
+            "--timeout" | "--id" | "--report" => {
+                let value = match inline {
+                    Some(value) => value,
+                    None => {
+                        let value = tokens
+                            .get(index)
+                            .copied()
+                            .filter(|value| !value.starts_with("--"))
+                            .ok_or_else(|| invalid(format!("{flag} requires a value")))?;
+                        index += 1;
+                        value
+                    }
+                };
+                if value.trim().is_empty() {
+                    return Err(invalid(format!("{flag} requires a non-empty value")));
+                }
+                match flag {
+                    "--timeout" => out.timeout = Some(value.to_owned()),
+                    "--id" => out.id = Some(value.to_owned()),
+                    _ => out.report = Some(value.to_owned()),
+                }
+            }
+            "--write" => {
+                let path = match inline {
+                    Some(value) => Some(value.to_owned()),
+                    None => tokens
+                        .get(index)
+                        .copied()
+                        .filter(|value| !value.starts_with("--"))
+                        .map(|value| {
+                            index += 1;
+                            value.to_owned()
+                        }),
+                };
+                if path.as_deref().is_some_and(|path| path.trim().is_empty()) {
+                    return Err(invalid("--write needs a non-empty output filename".into()));
+                }
+                out.write = Some(path);
+            }
+            _ => return Err(invalid(format!("unknown option {flag:?}"))),
         }
     }
     Ok(out)
+}
+
+fn parse_docs_gen_args(args: &[String]) -> Result<(PathBuf, bool), Failure> {
+    let invalid = |message: String| Failure::InvalidInput {
+        field: "docs-gen options".into(),
+        line: 0,
+        message,
+    };
+    let mut out = PathBuf::from(".");
+    let mut check = false;
+    let mut seen = std::collections::BTreeSet::new();
+    let tokens: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let arg = tokens[index];
+        index += 1;
+        let (flag, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg, None),
+        };
+        if !flag.starts_with("--") {
+            return Err(invalid(format!("unexpected argument {arg:?}")));
+        }
+        if !seen.insert(flag.to_string()) {
+            return Err(invalid(format!("duplicate option {flag:?}")));
+        }
+        match flag {
+            "--check" => {
+                if inline.is_some() {
+                    return Err(invalid("--check does not take a value".into()));
+                }
+                check = true;
+            }
+            "--out" => {
+                let value = match inline {
+                    Some(value) => value,
+                    None => {
+                        let value = tokens
+                            .get(index)
+                            .copied()
+                            .filter(|value| !value.starts_with("--"))
+                            .ok_or_else(|| invalid("--out requires a directory".into()))?;
+                        index += 1;
+                        value
+                    }
+                };
+                if value.trim().is_empty() {
+                    return Err(invalid("--out requires a non-empty directory".into()));
+                }
+                out = PathBuf::from(value);
+            }
+            _ => return Err(invalid(format!("unknown option {flag:?}"))),
+        }
+    }
+    Ok((out, check))
 }
 
 fn fail(f: Failure) -> ! {
@@ -318,11 +452,29 @@ fn main() {
     #[cfg(not(windows))]
     let base = data_dir();
     match args.first().map(|s| s.as_str()) {
-        Some("--help") | Some("-h") => usage(true),
+        Some("--help") | Some("-h") => {
+            if args.len() != 1 {
+                usage_error(Failure::InvalidInput {
+                    field: "help options".into(),
+                    line: 0,
+                    message: format!("unexpected argument {:?}", args[1]),
+                });
+            }
+            usage(true)
+        }
         Some("--version") | Some("-V") => {
+            if args.len() != 1 {
+                usage_error(Failure::InvalidInput {
+                    field: "version options".into(),
+                    line: 0,
+                    message: format!("unexpected argument {:?}", args[1]),
+                });
+            }
             println!("separately {}", env!("CARGO_PKG_VERSION"));
         }
-        Some("list") => match recipe_listings() {
+        Some("list") => {
+            only_flags("list", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
+            match recipe_listings() {
             Ok(listings) => {
                 for listing in listings {
                     println!(
@@ -342,7 +494,10 @@ fn main() {
             }
             Err(f) => fail(f),
         },
-        Some("list-recipes") => match recipe_listings() {
+        }
+        Some("list-recipes") => {
+            only_flags("list-recipes", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
+            match recipe_listings() {
             Ok(listings) => {
                 for listing in listings {
                     println!(
@@ -362,8 +517,11 @@ fn main() {
             }
             Err(f) => fail(f),
         },
+        }
         Some("doctor") => {
-            let report = if flag(&args, "--probe-env") {
+            let flags = only_flags("doctor", &args[1..], &["--probe-env"])
+                .unwrap_or_else(|f| usage_error(f));
+            let report = if flags.contains("--probe-env") {
                 probe_env_doctor()
             } else {
                 doctor(&base)
@@ -375,7 +533,7 @@ fn main() {
         }
         Some("add") if args.len() >= 3 => {
             let options = EditOptions::parse("add", &args[3..], &[], &["--badge", "--proxy"])
-                .unwrap_or_else(|f| fail(f));
+                .unwrap_or_else(|f| usage_error(f));
             run(add_profile(
                 &base,
                 &args[1],
@@ -387,19 +545,34 @@ fn main() {
         }
         Some("plan") if args.len() >= 3 => {
             let options = parse_launch_options(&args[3..], true, &args[1], &args[2])
-                .unwrap_or_else(|f| fail(f));
+                .unwrap_or_else(|f| usage_error(f));
             let recipe = find_recipe(&args[1]).unwrap_or_else(|f| fail(f));
             done(print_plan(&base, &recipe, &args[2], &options));
         }
         Some("remove") if args.len() >= 3 => {
-            let options = EditOptions::parse("remove", &args[3..], &["--purge"], &[])
-                .unwrap_or_else(|f| fail(f));
-            run(
-                remove_profile(&base, &args[1], &args[2], options.has("--purge"))
-                    .map(|_| "removed".into()),
-            );
+            let options = EditOptions::parse(
+                "remove",
+                &args[3..],
+                &["--purge", "--dry-run"],
+                &[],
+            )
+            .unwrap_or_else(|f| usage_error(f));
+            let purge = options.has("--purge");
+            if options.has("--dry-run") {
+                run(remove_preview(&base, &args[1], &args[2], purge)
+                    .map(|lines| lines.join("\n")));
+            } else {
+                run(remove_profile(&base, &args[1], &args[2], purge).map(|_| "removed".into()));
+            }
         }
-        Some("wrapper-refresh") if args.len() == 3 => {
+        Some("wrapper-refresh") => {
+            if args.len() != 3 {
+                usage_error(Failure::InvalidInput {
+                    field: "wrapper-refresh".into(),
+                    line: 0,
+                    message: "expected <app> <profile>".into(),
+                });
+            }
             run(refresh_profile_launcher(&base, &args[1], &args[2])
                 .map(|wrapper| format!("refreshed wrapper: {}", wrapper.display())))
         }
@@ -410,8 +583,8 @@ fn main() {
                 &["--replace", "--unsafe-allow-auth"],
                 &["--share", "--source"],
             )
-            .unwrap_or_else(|f| fail(f));
-            let names = options.shares().unwrap_or_else(|f| fail(f));
+            .unwrap_or_else(|f| usage_error(f));
+            let names = options.shares().unwrap_or_else(|f| usage_error(f));
             let opts = LinkOptions {
                 names: &names,
                 source: options.get("--source").map(Path::new),
@@ -430,34 +603,37 @@ fn main() {
         }
         Some("unlink") if args.len() >= 3 => {
             let options = EditOptions::parse("unlink", &args[3..], &["--copy"], &["--share"])
-                .unwrap_or_else(|f| fail(f));
-            let names = options.shares().unwrap_or_else(|f| fail(f));
+                .unwrap_or_else(|f| usage_error(f));
+            let names = options.shares().unwrap_or_else(|f| usage_error(f));
             run(
                 unlink_profile(&base, &args[1], &args[2], &names, options.has("--copy"))
                     .map(|done| format!("unlinked {}", done.join(", "))),
             );
         }
         Some("diff") if args.len() >= 3 => {
+            let flags = only_flags("diff", &args[3..], &["--json"])
+                .unwrap_or_else(|f| usage_error(f));
             run(diff_profile(
                 &base,
                 &args[1],
                 &args[2],
-                flag(&args, "--json"),
+                flags.contains("--json"),
             ));
         }
         Some("probe") if args.len() >= 2 => {
             let target = Path::new(&args[1]);
-            let verify = flag(&args, "--verify");
-            let try_strategies = flag(&args, "--try-strategies");
-            let output = parse_probe_outputs(&args[2..]).unwrap_or_else(|f| fail(f));
-            let progress_json = flag(&args, "--progress-json");
-            let report_path = output.report.map(Path::new);
+            let opts = parse_probe_args(&args[2..]).unwrap_or_else(|f| usage_error(f));
+            let verify = opts.verify;
+            let try_strategies = opts.try_strategies;
+            let progress_json = opts.progress_json;
+            let keep_workdir = opts.keep_workdir;
+            let report_path = opts.report.as_deref().map(Path::new);
             let verify_mode =
-                verify || try_strategies || output.write.is_some() || report_path.is_some();
+                verify || try_strategies || opts.write.is_some() || report_path.is_some();
             if !verify_mode {
                 match probe_path(target) {
                     Ok(fingerprint) => {
-                        if flag(&args, "--json") {
+                        if opts.json {
                             print!("{}", fingerprint.to_json());
                         } else {
                             print!("{}", fingerprint.to_text());
@@ -466,7 +642,7 @@ fn main() {
                     Err(f) => fail(f),
                 }
             } else {
-                let timeout_secs = match value(&args, "--timeout") {
+                let timeout_secs = match opts.timeout.as_deref() {
                     Some(v) => match v.parse::<u64>() {
                         Ok(n) if n > 0 => n,
                         _ => fail(Failure::InvalidInput {
@@ -479,15 +655,16 @@ fn main() {
                     },
                     None => DEFAULT_PROBE_TIMEOUT_SECS,
                 };
-                let keep_workdir = flag(&args, "--keep-workdir");
                 let fingerprint = match probe_path(target) {
                     Ok(f) => f,
                     Err(f) => fail(f),
                 };
-                let id = value(&args, "--id")
+                let id = opts
+                    .id
+                    .clone()
                     .unwrap_or_else(|| derive_recipe_id(&fingerprint.resolved_binary));
                 done(validate_recipe_id(&id));
-                let recipe_path = match output.write {
+                let recipe_path = match opts.write.clone() {
                     Some(Some(path)) => Some(PathBuf::from(path)),
                     Some(None) => Some(local_recipes_dir().join(format!("{id}.yaml"))),
                     None => None,
@@ -668,12 +845,12 @@ fn main() {
             }
         }
         Some("ack-oauth") if args.len() >= 3 => {
-            EditOptions::parse("ack-oauth", &args[3..], &[], &[]).unwrap_or_else(|f| fail(f));
+            EditOptions::parse("ack-oauth", &args[3..], &[], &[]).unwrap_or_else(|f| usage_error(f));
             run(ack_oauth(&base, &args[1], &args[2]).map(|_| "oauth acknowledged".into()));
         }
         Some("run") if args.len() >= 3 => {
             let options = parse_launch_options(&args[3..], false, &args[1], &args[2])
-                .unwrap_or_else(|f| fail(f));
+                .unwrap_or_else(|f| usage_error(f));
             if options.dry_run {
                 let recipe = find_recipe(&args[1]).unwrap_or_else(|f| fail(f));
                 #[cfg(not(target_os = "windows"))]
@@ -688,17 +865,26 @@ fn main() {
                 match launch_profile(&base, &args[1], &args[2], &options.run, &mut |line| {
                     eprintln!("{line}")
                 }) {
-                    Ok(code) => exit(code),
+                    Ok(code) => {
+                        let mapped = app_exit_code(code);
+                        if mapped != code {
+                            eprintln!(
+                                "note: launched app exited with status {code}; returning {mapped} to keep Separately's failure codes unambiguous"
+                            );
+                        }
+                        exit(mapped);
+                    }
                     Err(failure) => fail(failure),
                 }
             }
         }
-        Some("tray") => run(run_tray(&base).map(|_| "tray closed".into())),
+        Some("tray") => {
+            only_flags("tray", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
+            run(run_tray(&base).map(|_| "tray closed".into()));
+        }
         Some("docs-gen") => {
-            let out = value(&args, "--out")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."));
-            let check = flag(&args, "--check");
+            let (out, check) =
+                parse_docs_gen_args(&args[1..]).unwrap_or_else(|f| usage_error(f));
             run(docs_gen(&out, check).map(|n| {
                 if check {
                     format!("{n} generated docs are up to date")

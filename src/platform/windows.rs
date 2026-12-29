@@ -642,8 +642,8 @@ impl NativeRegistration {
     }
 }
 
-fn shortcut_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    dir.join(format!("{}-{}.lnk", recipe.id, profile))
+fn shortcut_path(dir: &Path, app: &str, profile: &str) -> PathBuf {
+    dir.join(format!("{app}-{profile}.lnk"))
 }
 
 fn receipt_matches(dir: &Path, id: &str) -> bool {
@@ -661,10 +661,10 @@ fn receipt_matches(dir: &Path, id: &str) -> bool {
 pub fn registered_app_id(
     base: &Path,
     dir: &Path,
-    recipe: &Recipe,
+    app: &str,
     profile: &str,
 ) -> Option<String> {
-    let native = NativeRegistration::new(base, &recipe.id, profile).ok()?;
+    let native = NativeRegistration::new(base, app, profile).ok()?;
     if receipt_matches(dir, &native.id) && native.owns(HKEY_CURRENT_USER) {
         Some(native.id)
     } else {
@@ -672,9 +672,9 @@ pub fn registered_app_id(
     }
 }
 
-pub fn launcher_path(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> Option<PathBuf> {
-    registered_app_id(base, dir, recipe, profile)?;
-    let path = shortcut_path(dir, recipe, profile);
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    registered_app_id(base, dir, app, profile)?;
+    let path = shortcut_path(dir, app, profile);
     fs::symlink_metadata(&path).ok()?.is_file().then_some(path)
 }
 
@@ -823,14 +823,24 @@ impl NativeRegistration {
     }
 }
 
-pub fn remove_launcher(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) {
-    let Ok(native) = NativeRegistration::new(base, &recipe.id, profile) else {
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    let Ok(native) = NativeRegistration::new(base, app, profile) else {
         return;
     };
     if receipt_matches(dir, &native.id) && native.delete_if_owned(HKEY_CURRENT_USER) {
-        let _ = fs::remove_file(shortcut_path(dir, recipe, profile));
+        let _ = fs::remove_file(shortcut_path(dir, app, profile));
         let _ = fs::remove_file(dir.join(WINDOW_RECEIPT));
     }
+}
+
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    let Ok(native) = NativeRegistration::new(base, app, profile) else {
+        return vec![];
+    };
+    vec![
+        format!("shortcut: {}", shortcut_path(dir, app, profile).display()),
+        format!("registry: HKCU\\{}", native.key()),
+    ]
 }
 
 fn finish_registration(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> io::Result<()> {
@@ -840,7 +850,7 @@ fn finish_registration(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) 
     let recipes = shell_path(&std::path::absolute(crate::local_recipes_dir())?)?;
     let args = super::windows_identity::arguments(&native.store, &recipes, &recipe.id, profile);
     let display = format!("{} ({})", recipe.name, profile);
-    let lnk = shortcut_path(dir, recipe, profile);
+    let lnk = shortcut_path(dir, &recipe.id, profile);
     if !matches!(fs::symlink_metadata(&lnk), Err(error) if error.kind() == io::ErrorKind::NotFound)
     {
         return Err(io::Error::new(

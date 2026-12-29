@@ -232,4 +232,8 @@ fn main() {
     if let Some(path) = &collapse_lock {
         let _ = fs::remove_file(path);
     }
+    if let Some(code) = env_nonempty("CANARY_EXIT_CODE").and_then(|v| v.trim().parse::<i32>().ok())
+    {
+        exit(code);
+    }
 }
