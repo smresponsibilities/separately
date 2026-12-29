@@ -1075,8 +1075,6 @@ pub fn verify_candidate(
     progress: &mut dyn FnMut(&str),
 ) -> VerifyAttempt {
     let start = Instant::now();
-    let tolerate_vscode = super::fingerprint::probe_path(binary)
-        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
     let mut state = AttemptState {
         strategy,
         start,
@@ -1123,6 +1121,8 @@ fn verify_in_session(
     progress: &mut dyn FnMut(&str),
 ) -> VerifyAttempt {
     let root = session.root.clone();
+    let tolerate_vscode = super::fingerprint::probe_path(binary)
+        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
     let timeout_secs = timeout_secs.max(1);
     let timeout = Duration::from_secs(timeout_secs);
     let strategy = state.strategy;

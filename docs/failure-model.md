@@ -81,8 +81,11 @@ impl Failure {
 - **Launch the selected installation.** An explicit relative `--binary-path`
   is resolved against the caller's working directory, not searched on
   `PATH` again. A preview shows the same absolute override without requiring
-  an installation; a real launch still requires the selected file. If the
-  Linux sandbox cannot represent that executable's path, it stops with `11`.
+  an installation; a real launch still requires the selected file. Without an
+  override, `plan` and `run --dry-run` resolve the installed candidate the same
+  way `run` does and fall back to the first recipe candidate only when none is
+  installed. If the Linux sandbox cannot represent that executable's path, it
+  stops with `11`.
 - **No silent degradation of isolation.** If a recipe requires `bwrap` and `bwrap` fails — for example Ubuntu's AppArmor restricting unprivileged user namespaces — abort with `11`. Launching the bare app would open the primary account and leak its session.
 - **Transactional `add` and `remove`.** Stage profile folders and icons in a temp directory, validate, then commit `profiles.json` through an atomic rename. Any error deletes the staged tree, so no half-broken shortcut or zombie entry survives.
 - **Retained data must not be overwritten.** After non-purge removal,

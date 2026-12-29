@@ -33,7 +33,7 @@ fn host_entries(dir: &PathBuf, own_sentinel: &str) -> Vec<String> {
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .filter(|name| {
-                    if name == own_sentinel {
+                    if name.as_str() == own_sentinel {
                         return false;
                     }
                     if name.starts_with(".separately-probe-host-sentinel-") {

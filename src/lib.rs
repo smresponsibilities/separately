@@ -1492,7 +1492,7 @@ pub fn remove_preview(
     let dir = profile_dir(base, app, profile);
     if purge {
         // Validate the same anchored directory chain the real purge checks.
-        let _ = profile_purge::Guard::capture(base, app, profile)?;
+        profile_purge::Guard::capture(base, app, profile)?;
     }
     let mut lines = vec![
         format!("catalog: {app}/{profile}"),

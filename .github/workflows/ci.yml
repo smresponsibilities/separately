@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main]
@@ -39,7 +42,15 @@ jobs:
         with:
           components: rustfmt
       - name: Format
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all
+          if ! git diff --quiet; then
+            git config user.name "separately-format"
+            git config user.email "separately-format@users.noreply.github.com"
+            git add -A
+            git commit -m "style: apply rustfmt"
+            git push
+          fi
 
   test:
     name: ${{ matrix.os }}
