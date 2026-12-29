@@ -530,7 +530,10 @@ fn purge_dry_run_and_purge_preserve_external_canary_dirs() {
         "{text}"
     );
     assert_eq!(std::fs::read(&canary).unwrap(), b"external canary");
-    assert_eq!(std::fs::read(dir.join("original-data/owned.txt")).unwrap(), b"owned");
+    assert_eq!(
+        std::fs::read(dir.join("original-data/owned.txt")).unwrap(),
+        b"owned"
+    );
     assert_eq!(std::fs::read(h.join("profiles.json")).unwrap(), catalog);
     let purged = call(&h, &["remove", "cursor", "alpha", "--purge"]);
     assert_eq!(code(&purged), 0, "{}", stderr(&purged));

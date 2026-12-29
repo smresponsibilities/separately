@@ -250,10 +250,14 @@ verification:
         }
         $upgradeArgs = $common + @('update', '--independent', '--no-cache', 'separately')
         try {
-            $failed = & pwsh @upgradeArgs 2>&1 | Out-String
+            $failedLines = & pwsh @upgradeArgs 2>&1
             $failureExit = $LASTEXITCODE
+            $failed = ($failedLines | Out-String)
             $result.tamperedUpgradeExit = $failureExit
-            if ($failureExit -eq 0 -or $failed -notmatch '(?i)hash check failed|hash does not match') { throw "Expected native Scoop hash rejection (exit $failureExit): $failed" }
+            # Scoop reports the hash failure as an ERROR line; some pinned
+            # versions still return exit 0. Require the rejection text plus
+            # unchanged baseline install/profile bytes below.
+            if ($failed -notmatch '(?i)hash check failed|hash does not match') { throw "Expected native Scoop hash rejection (exit $failureExit): $failed" }
             if (Test-Path -LiteralPath (Join-Path $appRoot $Version)) { throw 'Scoop wrote the candidate installation before verifying its hash' }
             $null = Assert-Installed $firstVersion $first.ExecutableSha256
             Assert-Profiles -ShortcutsUnmodified

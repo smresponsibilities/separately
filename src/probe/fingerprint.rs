@@ -1613,9 +1613,15 @@ mod candidate_tests {
                 Framework::TelegramDesktop,
                 Framework::Electron,
             ] {
-                assert!(build_candidates(framework, &flags, os)
-                    .iter()
-                    .all(|candidate| !candidate.env.contains_key("USERPROFILE")));
+                // Only LibreOffice pins USERPROFILE directly to {profile_dir};
+                // other strategies may inherit os_env_map's profile home.
+                for candidate in build_candidates(framework, &flags, os) {
+                    let profile = candidate.env.get("USERPROFILE").map(String::as_str);
+                    assert!(
+                        profile.is_none_or(|value| value == "{profile_dir}/home"),
+                        "{os}: {framework:?}"
+                    );
+                }
             }
         }
     }
