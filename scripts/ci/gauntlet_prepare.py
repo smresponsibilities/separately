@@ -463,6 +463,19 @@ def extract_appimage(archive, destination):
     return extracted
 
 
+def tree_stats(root):
+    count = 0
+    size = 0
+    for path in root.rglob("*"):
+        try:
+            if path.is_file():
+                count += 1
+                size += path.stat().st_size
+        except OSError:
+            pass
+    return count, size
+
+
 def extract_msi(archive, destination, names):
     destination.mkdir(parents=True, exist_ok=True)
     errors = []
@@ -483,6 +496,14 @@ def extract_msi(archive, destination, names):
     while time.time() < deadline:
         found = find_file(destination, names, executable_only=False)
         if found:
+            stable_since = time.time()
+            previous = tree_stats(destination)
+            while time.time() - stable_since < 1.5:
+                time.sleep(0.5)
+                current = tree_stats(destination)
+                if current != previous:
+                    previous = current
+                    stable_since = time.time()
             return found
         has_any = next(destination.rglob("*"), None) is not None
         if not has_any:
