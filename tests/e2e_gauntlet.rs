@@ -452,6 +452,9 @@ fn ignored_host_path(path: &Path) -> bool {
         // Only OS-managed caches and registry hives. Third-party app paths
         // remain part of the strict host-home delta.
         for marker in [
+            "/appdata/local/microsoft/windows/notifications/",
+            "/appdata/local/microsoft/windows/webcache/",
+            "/appdata/local/microsoft/tokenbroker/cache/",
             "/appdata/locallow/microsoft/cryptneturlcache/",
             "/appdata/roaming/microsoft/spelling/",
         ] {
