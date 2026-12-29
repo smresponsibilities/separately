@@ -452,6 +452,7 @@ fn ignored_host_path(path: &Path) -> bool {
         // Only OS-managed caches and registry hives. Third-party app paths
         // remain part of the strict host-home delta.
         for marker in [
+            "/appdata/local/microsoft/vsapplicationinsights/",
             "/appdata/local/microsoft/windows/notifications/",
             "/appdata/local/microsoft/windows/webcache/",
             "/appdata/local/microsoft/tokenbroker/cache/",
@@ -684,6 +685,7 @@ fn host_ignore_table_keeps_third_party_paths_strict() {
         for ignored in [
             r"C:\Users\runneradmin\ntuser.dat.LOG1",
             r"C:\Users\runneradmin\AppData\Local\Microsoft\Windows\WebCache\foo",
+            r"C:\Users\runneradmin\AppData\Local\Microsoft\VSApplicationInsights\vste\x.trn",
             r"C:\Users\runneradmin\AppData\LocalLow\Microsoft\CryptnetUrlCache\Content\x",
             r"C:\Users\runneradmin\AppData\Roaming\Microsoft\Spelling\en-US\x",
         ] {
