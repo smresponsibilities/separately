@@ -277,7 +277,31 @@ fn usage_without_args_exits_2() {
     let h = home("usage");
     let out = call(&h, &[]);
     assert_eq!(code(&out), 2);
+    assert!(out.stdout.is_empty());
     assert!(stderr(&out).contains("USAGE"));
+}
+
+#[test]
+fn explicit_help_uses_stdout_and_usage_errors_use_stderr() {
+    let h = home("help-streams");
+    let no_args = call(&h, &[]);
+    assert_eq!(code(&no_args), 2);
+    assert!(no_args.stdout.is_empty());
+    assert!(stderr(&no_args).contains("USAGE"));
+    assert!(stderr(&no_args).contains("separately list-recipes"));
+
+    let unknown = call(&h, &["not-a-command"]);
+    assert_eq!(code(&unknown), 2);
+    assert!(unknown.stdout.is_empty());
+    assert_eq!(unknown.stderr, no_args.stderr);
+
+    for flag in ["-h", "--help"] {
+        let help = call(&h, &[flag]);
+        assert_eq!(code(&help), 0, "{flag}: {}", stderr(&help));
+        assert!(help.stderr.is_empty(), "{flag}: {}", stderr(&help));
+        assert_eq!(help.stdout, no_args.stderr, "{flag}");
+        assert!(String::from_utf8_lossy(&help.stdout).contains("separately list-recipes"));
+    }
 }
 
 #[test]

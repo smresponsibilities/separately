@@ -958,12 +958,19 @@ fn os_env_map() -> BTreeMap<String, String> {
         "windows" => {
             map.insert("APPDATA".into(), "{profile_dir}/appdata".into());
             map.insert("LOCALAPPDATA".into(), "{profile_dir}/localappdata".into());
+            map.insert("HOME".into(), "{profile_dir}/home".into());
+            map.insert("USERPROFILE".into(), "{profile_dir}/home".into());
             map.insert("TEMP".into(), "{profile_dir}/temp".into());
             map.insert("TMP".into(), "{profile_dir}/temp".into());
             map.insert("TMPDIR".into(), "{profile_dir}/temp".into());
         }
         "macos" => {
             map.insert("HOME".into(), "{profile_dir}/home".into());
+            map.insert("CFFIXED_USER_HOME".into(), "{profile_dir}/home".into());
+            map.insert("XDG_CONFIG_HOME".into(), "{profile_dir}/config".into());
+            map.insert("XDG_DATA_HOME".into(), "{profile_dir}/share".into());
+            map.insert("XDG_CACHE_HOME".into(), "{profile_dir}/cache".into());
+            map.insert("XDG_STATE_HOME".into(), "{profile_dir}/state".into());
             map.insert("TMPDIR".into(), "{profile_dir}/tmp".into());
             map.insert("TMP".into(), "{profile_dir}/tmp".into());
             map.insert("TEMP".into(), "{profile_dir}/tmp".into());
@@ -1330,6 +1337,14 @@ fn build_candidates(
                     caveats: vec!["pure OS isolation requires --verify".into()],
                 });
             }
+        }
+    }
+    if os_key() == "macos" {
+        for strategy in &mut out {
+            strategy
+                .env
+                .entry("CFFIXED_USER_HOME".to_string())
+                .or_insert_with(|| "{profile_dir}/home".to_string());
         }
     }
     apply_flags(&mut out, flags);

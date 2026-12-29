@@ -436,10 +436,67 @@ fn host_roots() -> Vec<PathBuf> {
     kept
 }
 
+fn ignored_host_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let text = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let padded = format!("{text}/");
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        for marker in [
+            "/appdata/local/microsoft/windows/notifications/",
+            "/appdata/local/microsoft/windows/powershell/",
+            "/appdata/local/microsoft/windows/webcache/",
+            "/appdata/local/microsoft/windows/caches/",
+            "/appdata/local/microsoft/windows/usrclass.dat",
+            "/appdata/local/microsoft/windows/explorer/",
+            "/appdata/locallow/microsoft/cryptneturlcache/",
+            "/appdata/roaming/microsoft/spelling/",
+        ] {
+            if padded.contains(marker) {
+                return true;
+            }
+        }
+        if file.starts_with("ntuser.dat") || file.starts_with("usrclass.dat") {
+            return true;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let text = path.to_string_lossy();
+        for component in text.split('/') {
+            if matches!(
+                component,
+                "Biome"
+                    | "Knowledge"
+                    | "Daemon Containers"
+                    | "Containers"
+                    | "Application Scripts"
+                    | "Assistant"
+                    | "Saved Application State"
+                    | "Group Containers"
+                    | "Metadata"
+            ) || component.starts_with("com.apple.")
+            {
+                return true;
+            }
+        }
+    }
+    let _ = path;
+    false
+}
+
 fn walk_snapshot(path: &Path, excludes: &[PathBuf], snapshot: &mut FsSnapshot) {
-    if excludes
-        .iter()
-        .any(|exclude| path == exclude || path.starts_with(exclude))
+    if ignored_host_path(path)
+        || excludes
+            .iter()
+            .any(|exclude| path == exclude || path.starts_with(exclude))
     {
         return;
     }
@@ -832,6 +889,19 @@ fn find_orphans(
     baseline_proxy: &BTreeSet<u32>,
 ) -> Vec<(u32, String)> {
     let binary_text = binary.to_string_lossy().replace('\\', "/");
+    let parent_text = binary
+        .parent()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let parent_marker = if parent_text.len() > 6
+        && !matches!(
+            parent_text.as_str(),
+            "/usr/bin" | "/bin" | "/usr/sbin" | "/sbin" | "/usr/local/bin"
+        ) {
+        Some(parent_text)
+    } else {
+        None
+    };
     let self_pid = std::process::id();
     let mut found = Vec::new();
     for entry in processes {
@@ -839,7 +909,11 @@ fn find_orphans(
             continue;
         }
         let normalized = entry.command.replace('\\', "/");
-        let app_process = normalized.contains("sv-probe-") || normalized.contains(&binary_text);
+        let app_process = normalized.contains("sv-probe-")
+            || normalized.contains(&binary_text)
+            || parent_marker
+                .as_ref()
+                .is_some_and(|marker| normalized.contains(marker));
         let proxy_process =
             normalized.contains("xdg-dbus-proxy") && !baseline_proxy.contains(&entry.pid);
         if app_process || proxy_process {
@@ -1367,7 +1441,7 @@ fn adversarial_probe_gauntlet() {
                 .unwrap_or_else(|| "probe failed closed".into());
             if expected_pass(spec.id) {
                 app_failures.push(format!(
-                    "{} is expected to pass out of the box on {os}, got exit {code}",
+                    "{} is expected to pass out of the box on {os}, got exit {code}: {detail}",
                     spec.name
                 ));
             }

@@ -1,4 +1,4 @@
-use super::CandidateStrategy;
+use super::{CandidateStrategy, Framework};
 use crate::Failure;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -588,6 +588,8 @@ fn configure_probe_environment(
     cmd.env("TMPDIR", decoy_home.join("tmp"));
     cmd.env("TEMP", decoy_home.join("tmp"));
     cmd.env("TMP", decoy_home.join("tmp"));
+    #[cfg(target_os = "macos")]
+    cmd.env("CFFIXED_USER_HOME", decoy_home);
     cmd.env("SEPARATELY_PROBE", "1");
     for (key, value) in &strategy.env {
         cmd.env(key, fill_profile(value, profile_dir));
@@ -615,10 +617,35 @@ fn effective_home(strategy: &CandidateStrategy, profile_dir: &Path, decoy_home: 
     }
 }
 
-/// On Linux, run the app under bubblewrap with the host home overlaid by the
-/// strategy-effective home. Apps that resolve their home through `/etc/passwd`
-/// (for example LibreOffice's `osl_getHomeDir`) then still write inside the
-/// decoy/profile tree instead of mutating the real `$HOME`.
+#[cfg(target_os = "linux")]
+fn uses_own_sandbox(binary: &Path) -> bool {
+    let markers = [
+        "chrome-sandbox",
+        "chrome_100_percent.pak",
+        "resources/app.asar",
+        "resources/app/product.json",
+        "omni.ja",
+        "libxul.so",
+    ];
+    let mut dir = binary.parent();
+    for _ in 0..4 {
+        let Some(current) = dir else {
+            break;
+        };
+        if markers.iter().any(|marker| current.join(marker).exists()) {
+            return true;
+        }
+        dir = current.parent();
+    }
+    false
+}
+
+/// On Linux, run non-Chromium apps under bubblewrap with the host home overlaid
+/// by the strategy-effective home. Apps that resolve their home through
+/// `/etc/passwd` (for example LibreOffice's `osl_getHomeDir`) then still write
+/// inside the decoy/profile tree instead of mutating the real `$HOME`.
+/// Chromium/Electron and Gecko apps run directly so their own namespace
+/// sandboxes are not nested inside bubblewrap's user namespace.
 #[cfg(target_os = "linux")]
 fn linux_spawn_command(
     binary: &Path,
@@ -626,6 +653,11 @@ fn linux_spawn_command(
     profile_dir: &Path,
     decoy_home: &Path,
 ) -> Result<Command, Failure> {
+    if uses_own_sandbox(binary) {
+        let mut cmd = Command::new(binary);
+        cmd.args(probe_args(strategy, profile_dir)?);
+        return Ok(cmd);
+    }
     let bwrap = crate::platform::find_executable_on_path("bwrap").ok_or_else(|| {
         Failure::ProbeInconclusive {
             reason: "bubblewrap is required for Linux probe execution; the target was not started"
@@ -863,24 +895,37 @@ fn make_workdir() -> Result<PathBuf, Failure> {
     let base = PathBuf::from("/tmp");
     #[cfg(not(unix))]
     let base = std::env::temp_dir();
-    let root = base.join(format!(
-        "sv-probe-{}-{}-{seq}",
-        std::process::id(),
-        nanos % 1_000_000_000
-    ));
-    // Creation is exclusive: never adopt an existing directory (or its
-    // contents) merely because it happens to have our generated name.
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&root)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(&root);
-    created.map_err(|e| Failure::ProbeInconclusive {
-        reason: format!("cannot create probe workdir: {e}"),
-    })?;
-    Ok(root)
+    let mut state = (nanos as u64) ^ ((std::process::id() as u64) << 32) ^ seq;
+    if state == 0 {
+        state = 1;
+    }
+    for _ in 0..32 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let root = base.join(format!("sv-probe-{}-{state:016x}", std::process::id()));
+        // Creation is exclusive: never adopt an existing directory (or its
+        // contents) merely because it happens to have our generated name.
+        #[cfg(unix)]
+        let created = {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&root)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&root);
+        match created {
+            Ok(()) => return Ok(root),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(Failure::ProbeInconclusive {
+                    reason: format!("cannot create probe workdir: {e}"),
+                });
+            }
+        }
+    }
+    Err(Failure::ProbeInconclusive {
+        reason: "cannot create an exclusive probe workdir".into(),
+    })
 }
 
 fn prepare_workspace(
@@ -993,10 +1038,10 @@ fn tolerated_decoy_path(rel: &str) -> bool {
         || normalized.starts_with(".vscode-shared/sharedStorage/")
 }
 
-fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<LeakEntry> {
+fn diff_snapshots(before: &Snapshot, after: &Snapshot, tolerate_vscode: bool) -> Vec<LeakEntry> {
     let mut leaks = vec![];
     for (rel, (size, mtime)) in after {
-        if tolerated_decoy_path(rel) {
+        if tolerate_vscode && tolerated_decoy_path(rel) {
             continue;
         }
         match before.get(rel) {
@@ -1030,6 +1075,8 @@ pub fn verify_candidate(
     progress: &mut dyn FnMut(&str),
 ) -> VerifyAttempt {
     let start = Instant::now();
+    let tolerate_vscode = super::fingerprint::probe_path(binary)
+        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
     let mut state = AttemptState {
         strategy,
         start,
@@ -1157,7 +1204,7 @@ fn verify_in_session(
             break;
         }
         let after = snapshot_tree(&decoy);
-        if !diff_snapshots(&baseline, &after).is_empty() {
+        if !diff_snapshots(&baseline, &after, tolerate_vscode).is_empty() {
             bootstrapped = true;
             break;
         }
@@ -1363,7 +1410,7 @@ fn verify_in_session(
     }
     state.failing_phase = Some(4);
     let after = snapshot_tree(&decoy);
-    let mut leaks = diff_snapshots(&baseline, &after);
+    let mut leaks = diff_snapshots(&baseline, &after, tolerate_vscode);
     #[cfg(target_os = "linux")]
     if let Some(entry) = linux_sentinel_leak.take() {
         let present = leaks.iter().any(|leak| leak.rel_path == entry.rel_path);
@@ -1524,7 +1571,7 @@ mod probe_temp_environment_tests {
                     "the real process wrote the only file"
                 );
             }
-            assert!(diff_snapshots(&baseline, &snapshot_tree(&decoy)).is_empty());
+            assert!(diff_snapshots(&baseline, &snapshot_tree(&decoy), false).is_empty());
         });
         fs::remove_dir_all(root).unwrap();
         if let Err(error) = result {
