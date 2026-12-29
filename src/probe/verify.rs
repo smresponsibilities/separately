@@ -1,16 +1,17 @@
 use super::{CandidateStrategy, Framework};
 use crate::Failure;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = 15;
 pub const STABILIZATION_MILLIS: u64 = 4000;
 
 static PROBE_WORKDIR_SEQ: AtomicU64 = AtomicU64::new(0);
+const WORKSPACE_CLEANUP: &str = "probe_workspace_cleanup";
 
 type Snapshot = BTreeMap<String, (u64, u128)>;
 
@@ -44,6 +45,12 @@ pub struct VerifyAttempt {
     pub warnings: Vec<String>,
     pub window_stamp: bool,
     pub failing_phase: Option<u8>,
+}
+
+impl VerifyAttempt {
+    pub(super) fn cleanup_blocked(&self) -> bool {
+        self.os_checks.get(WORKSPACE_CLEANUP).map(String::as_str) == Some("fail")
+    }
 }
 
 struct AttemptState<'a> {
@@ -112,6 +119,8 @@ impl AttemptState<'_> {
 struct Session {
     root: PathBuf,
     keep: bool,
+    finished: bool,
+    stopped: Option<usize>,
     children: Vec<Child>,
     #[cfg(target_os = "windows")]
     jobs: Vec<Option<super::os_windows::ProbeJob>>,
@@ -129,32 +138,14 @@ impl Session {
         label: &str,
     ) -> Result<(), Failure> {
         #[cfg(target_os = "linux")]
-        let mut cmd = linux_spawn_command(binary, strategy, profile_dir, decoy_home);
+        let mut cmd = linux_spawn_command(binary, strategy, profile_dir, decoy_home)?;
         #[cfg(not(target_os = "linux"))]
         let mut cmd = {
             let mut cmd = Command::new(binary);
-            for arg in &strategy.args {
-                cmd.arg(fill_profile(arg, profile_dir));
-            }
+            cmd.args(probe_args(strategy, profile_dir)?);
             cmd
         };
-        cmd.env("HOME", decoy_home);
-        cmd.env("USERPROFILE", decoy_home);
-        cmd.env("APPDATA", decoy_home.join("AppData").join("Roaming"));
-        cmd.env("LOCALAPPDATA", decoy_home.join("AppData").join("Local"));
-        cmd.env("XDG_CONFIG_HOME", decoy_home.join(".config"));
-        cmd.env("XDG_DATA_HOME", decoy_home.join(".local").join("share"));
-        cmd.env("XDG_CACHE_HOME", decoy_home.join(".cache"));
-        cmd.env("XDG_STATE_HOME", decoy_home.join(".local").join("state"));
-        cmd.env("TMPDIR", decoy_home.join("tmp"));
-        cmd.env("TEMP", decoy_home.join("tmp"));
-        cmd.env("TMP", decoy_home.join("tmp"));
-        #[cfg(target_os = "macos")]
-        cmd.env("CFFIXED_USER_HOME", decoy_home);
-        cmd.env("SEPARATELY_PROBE", "1");
-        for (key, value) in &strategy.env {
-            cmd.env(key, fill_profile(value, profile_dir));
-        }
+        configure_probe_environment(&mut cmd, &self.root, strategy, profile_dir, decoy_home)?;
         let stdout = fs::File::create(self.root.join(format!("{label}.stdout"))).map_err(|e| {
             Failure::ProbeInconclusive {
                 reason: format!("cannot capture probe stdout: {e}"),
@@ -212,6 +203,56 @@ impl Session {
 
     fn pid(&self, index: usize) -> Option<u32> {
         self.children.get(index).map(Child::id)
+    }
+
+    fn shutdown(&mut self) -> usize {
+        if let Some(orphans) = self.stopped {
+            return orphans;
+        }
+        let orphans = self.terminate_all();
+        self.stopped = Some(orphans);
+        // Release process/job handles too: a Windows child or an OS watcher
+        // can still be unwinding after the last process stopped accepting work.
+        self.children.clear();
+        #[cfg(target_os = "windows")]
+        self.jobs.clear();
+        orphans
+    }
+
+    fn finish(&mut self, attempt: &mut VerifyAttempt) {
+        self.finished = true;
+        let orphans = self.shutdown();
+        let cleanup = if orphans != 0 {
+            Err(io::Error::other("process teardown was not verified"))
+        } else if self.keep {
+            eprintln!("[probe] kept workdir: {}", self.root.display());
+            attempt
+                .os_checks
+                .insert(WORKSPACE_CLEANUP.into(), "retained".into());
+            return;
+        } else {
+            remove_owned_workspace(&self.root)
+        };
+        match cleanup {
+            Ok(()) => {
+                attempt
+                    .os_checks
+                    .insert(WORKSPACE_CLEANUP.into(), "pass".into());
+            }
+            Err(error) => {
+                let message = format!("cannot remove the probe workspace: {error}");
+                attempt
+                    .os_checks
+                    .insert(WORKSPACE_CLEANUP.into(), "fail".into());
+                attempt.warnings.push(message.clone());
+                if attempt.passed {
+                    attempt.passed = false;
+                    attempt.exit_code = 24;
+                    attempt.failing_phase = Some(3);
+                    attempt.failure = Some(Failure::ProbeInconclusive { reason: message });
+                }
+            }
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -351,12 +392,42 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.terminate_all();
-        if self.keep {
-            eprintln!("[probe] kept workdir: {}", self.root.display());
-        } else {
-            let _ = fs::remove_dir_all(&self.root);
+        // Normal outcomes have an explicit, reported teardown. Drop is only
+        // a last resort for unwinding, and never removes a live workspace.
+        if !self.finished && self.shutdown() == 0 && !self.keep {
+            let _ = remove_owned_workspace(&self.root);
         }
+    }
+}
+
+fn remove_owned_workspace(root: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(1250);
+    loop {
+        match fs::symlink_metadata(root) {
+            Ok(info) if !info.is_dir() => {
+                return Err(io::Error::other("expected the owned probe directory"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        // Rust's recursive removal does not follow links inside the tree.
+        let removed = fs::remove_dir_all(root);
+        match fs::symlink_metadata(root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+        let error = removed
+            .err()
+            .unwrap_or_else(|| io::Error::other("probe directory still present"));
+        // Win32 access/sharing/lock and not-empty errors can persist until
+        // OS handles finish closing. Never change file attributes or ACLs.
+        let transient = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145));
+        if !transient || Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -493,19 +564,49 @@ fn terminate_group(pid: u32, _force: bool) {
 #[cfg(not(any(unix, windows)))]
 fn terminate_group(_pid: u32, _force: bool) {}
 
-fn fill_profile(text: &str, profile_dir: &Path) -> String {
-    let dir = profile_dir.to_string_lossy();
-    let sep = std::path::MAIN_SEPARATOR;
-    text.replace("{profile_dir}/", &format!("{dir}{sep}"))
-        .replace("{profile_dir}", &dir)
+// Keep command setup independently testable without changing platform launch
+// containment, child ownership, or the observed file gates.
+fn configure_probe_environment(
+    cmd: &mut Command,
+    workspace: &Path,
+    strategy: &CandidateStrategy,
+    profile_dir: &Path,
+    decoy_home: &Path,
+) -> Result<(), Failure> {
+    // Probe the same profile-owned directory layout that the generated recipe
+    // will use on a real launch. Empty directories don't count as evidence
+    // of app writes, and literal external paths are never provisioned.
+    crate::profile_template::prepare_private_recipe_dirs(workspace, profile_dir, &strategy.env)?;
+    cmd.env("HOME", decoy_home);
+    cmd.env("USERPROFILE", decoy_home);
+    cmd.env("APPDATA", decoy_home.join("AppData").join("Roaming"));
+    cmd.env("LOCALAPPDATA", decoy_home.join("AppData").join("Local"));
+    cmd.env("XDG_CONFIG_HOME", decoy_home.join(".config"));
+    cmd.env("XDG_DATA_HOME", decoy_home.join(".local").join("share"));
+    cmd.env("XDG_CACHE_HOME", decoy_home.join(".cache"));
+    cmd.env("XDG_STATE_HOME", decoy_home.join(".local").join("state"));
+    cmd.env("TMPDIR", decoy_home.join("tmp"));
+    cmd.env("TEMP", decoy_home.join("tmp"));
+    cmd.env("TMP", decoy_home.join("tmp"));
+    #[cfg(target_os = "macos")]
+    cmd.env("CFFIXED_USER_HOME", decoy_home);
+    cmd.env("SEPARATELY_PROBE", "1");
+    for (key, value) in &strategy.env {
+        cmd.env(key, fill_profile(value, profile_dir));
+    }
+    Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
+fn probe_args(strategy: &CandidateStrategy, profile_dir: &Path) -> Result<Vec<String>, Failure> {
+    strategy
+        .args
+        .iter()
+        .map(|arg| crate::profile_template::expand_arg(arg, profile_dir))
+        .collect()
+}
+
+fn fill_profile(text: &str, profile_dir: &Path) -> String {
+    crate::profile_template::expand(text, profile_dir)
 }
 
 #[cfg(target_os = "linux")]
@@ -551,65 +652,237 @@ fn linux_spawn_command(
     strategy: &CandidateStrategy,
     profile_dir: &Path,
     decoy_home: &Path,
-) -> Command {
-    let Some(bwrap) = find_on_path("bwrap") else {
+) -> Result<Command, Failure> {
+    if uses_own_sandbox(binary) {
         let mut cmd = Command::new(binary);
-        for arg in &strategy.args {
-            cmd.arg(fill_profile(arg, profile_dir));
+        cmd.args(probe_args(strategy, profile_dir)?);
+        return Ok(cmd);
+    }
+    let bwrap = crate::platform::find_executable_on_path("bwrap").ok_or_else(|| {
+        Failure::ProbeInconclusive {
+            reason: "bubblewrap is required for Linux probe execution; the target was not started"
+                .into(),
         }
-        return cmd;
-    };
-    let host_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    if let Some(host_home) = host_home {
-        if !uses_own_sandbox(binary) {
-            let effective = effective_home(strategy, profile_dir, decoy_home);
-            if effective != host_home && fs::create_dir_all(&effective).is_ok() {
-                let mut cmd = Command::new(&bwrap);
-                cmd.args([
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev-bind",
-                    "/dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                ]);
-                for dir in ["/tmp", "/run"] {
-                    if Path::new(dir).is_dir() {
-                        cmd.args(["--bind", dir, dir]);
+    })?;
+    let host_home = std::env::var_os("HOME").map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.parent().is_some() && path.is_dir())
+        .ok_or_else(|| Failure::ProbeInconclusive {
+            reason: "the Linux probe needs an existing absolute home directory to mask; the target was not started".into(),
+        })?;
+    linux_probe_in_bwrap(
+        &bwrap,
+        &host_home,
+        binary,
+        strategy,
+        profile_dir,
+        decoy_home,
+        &probe_args(strategy, profile_dir)?,
+    )
+    .ok_or_else(|| Failure::ProbeInconclusive {
+        reason: "could not set up the Linux probe home overlay; the target was not started".into(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_probe_in_bwrap(
+    bwrap: &Path,
+    host_home: &Path,
+    binary: &Path,
+    strategy: &CandidateStrategy,
+    profile_dir: &Path,
+    decoy_home: &Path,
+    args: &[String],
+) -> Option<Command> {
+    let effective = effective_home(strategy, profile_dir, decoy_home);
+    if effective == host_home || fs::create_dir_all(&effective).is_err() {
+        return None;
+    }
+    let mut cmd = super::os_linux::probe_bwrap(bwrap);
+    for dir in ["/tmp", "/run"] {
+        if Path::new(dir).is_dir() {
+            cmd.args(["--bind", dir, dir]);
+        }
+    }
+    cmd.arg("--bind").arg(&effective).arg(host_home);
+    if let Ok(canonical_binary) = fs::canonicalize(binary) {
+        if let Ok(relative) = canonical_binary.strip_prefix(host_home) {
+            if let Some(first) = relative.components().next() {
+                let expose = host_home.join(first.as_os_str());
+                if expose.exists() && expose != host_home {
+                    let mountpoint = effective.join(first.as_os_str());
+                    if fs::create_dir_all(&mountpoint).is_ok() {
+                        cmd.arg("--ro-bind").arg(&expose).arg(&expose);
                     }
                 }
-                cmd.arg("--bind").arg(&effective).arg(&host_home);
-                if let Ok(canonical_binary) = fs::canonicalize(binary) {
-                    if let Ok(relative) = canonical_binary.strip_prefix(&host_home) {
-                        if let Some(first) = relative.components().next() {
-                            let expose = host_home.join(first.as_os_str());
-                            if expose.exists() && expose != host_home {
-                                let mountpoint = effective.join(first.as_os_str());
-                                if fs::create_dir_all(&mountpoint).is_ok() {
-                                    cmd.arg("--ro-bind").arg(&expose).arg(&expose);
-                                }
-                            }
-                        }
-                    }
-                }
-                cmd.args(["--die-with-parent", "--"]);
-                cmd.arg(binary);
-                for arg in &strategy.args {
-                    cmd.arg(fill_profile(arg, profile_dir));
-                }
-                return cmd;
             }
         }
     }
-    let mut cmd = Command::new(binary);
-    for arg in &strategy.args {
-        cmd.arg(fill_profile(arg, profile_dir));
+    if crate::profile_template::has_profile_workdir(&strategy.args) {
+        cmd.arg("--chdir").arg(profile_dir);
     }
-    cmd
+    cmd.args(["--die-with-parent", "--"]);
+    cmd.arg(binary);
+    cmd.args(args);
+    Some(cmd)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_probe_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn probe_with_native_workdir_starts_inside_the_profile_in_real_bwrap() {
+        let Some(bwrap) = crate::platform::find_executable_on_path("bwrap") else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "hosted Linux must provide bwrap"
+            );
+            return;
+        };
+        let preflight = super::super::os_linux::probe_bwrap(&bwrap)
+            .args(["--", "/bin/true"])
+            .output()
+            .unwrap();
+        if !preflight.status.success() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "hosted bwrap: {preflight:?}"
+            );
+            return;
+        }
+        let lab = make_workdir().unwrap();
+        let host = lab.join("host-home");
+        let profile = lab.join("private-workdir");
+        let decoy = lab.join("decoy-home");
+        for path in [&host, &profile, &decoy] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let strategy = CandidateStrategy {
+            tier: 2,
+            name: "telegram_workdir_fixture".into(),
+            args: vec![
+                "-ec".into(),
+                r#"test "$1" = -workdir; test "$PWD" = "$2"; printf verified > local-receipt"#
+                    .into(),
+                "fixture".into(),
+                "-workdir".into(),
+                "{profile_dir}".into(),
+            ],
+            env: BTreeMap::new(),
+            window_stamp: false,
+            caveats: vec![],
+        };
+        let args = probe_args(&strategy, &profile).unwrap();
+        let result = linux_probe_in_bwrap(
+            &bwrap,
+            &host,
+            Path::new("/bin/sh"),
+            &strategy,
+            &profile,
+            &decoy,
+            &args,
+        )
+        .expect("assemble real bwrap command")
+        .output()
+        .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            fs::read(profile.join("local-receipt")).unwrap(),
+            b"verified"
+        );
+        assert!(!host.join("local-receipt").exists());
+        assert!(!decoy.join("local-receipt").exists());
+        fs::remove_dir_all(lab).unwrap();
+    }
+
+    #[test]
+    fn probe_private_devices_keep_null_usable_and_hide_host_home() {
+        let Some(bwrap) = crate::platform::find_executable_on_path("bwrap") else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "hosted Linux must provide bubblewrap"
+            );
+            return;
+        };
+        let available = Command::new(&bwrap)
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--",
+                "/bin/true",
+            ])
+            .output()
+            .unwrap();
+        if !available.status.success() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "hosted bubblewrap preflight: {:?}",
+                available
+            );
+            eprintln!("local bubblewrap not available: {:?}", available);
+            return;
+        }
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let lab = Cleanup(make_workdir().unwrap());
+        let host = lab.0.join("original-home");
+        let profile = lab.0.join("profile");
+        let decoy = lab.0.join("decoy");
+        fs::create_dir_all(&host).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let sentinel = host.join("host-only");
+        fs::write(&sentinel, "do not expose").unwrap();
+        let strategy = CandidateStrategy {
+            tier: 1,
+            name: "private-dev".into(),
+            args: vec![
+                "-ec".into(),
+                r#"test -c /dev/null; exec 9<>/dev/null; test ! -e "$1"; test -r /proc/self/status; printf ready > "$2/guest-marker"; stat -c '%d:%i' /dev"#.into(),
+                "probe-test".into(),
+                sentinel.to_string_lossy().into_owned(),
+                "{profile_dir}".into(),
+            ],
+            env: BTreeMap::new(),
+            window_stamp: false,
+            caveats: vec![],
+        };
+        let result = linux_probe_in_bwrap(
+            &bwrap,
+            &host,
+            Path::new("/bin/sh"),
+            &strategy,
+            &profile,
+            &decoy,
+            &probe_args(&strategy, &profile).unwrap(),
+        )
+        .expect("build the real probe sandbox command")
+        .output()
+        .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let real_dev = fs::metadata("/dev").unwrap();
+        let outside = format!("{}:{}", real_dev.dev(), real_dev.ino());
+        assert_ne!(
+            String::from_utf8(result.stdout).unwrap().trim(),
+            outside,
+            "must not bind the host /dev"
+        );
+        assert_eq!(fs::read(profile.join("guest-marker")).unwrap(), b"ready");
+        assert_eq!(fs::read(sentinel).unwrap(), b"do not expose");
+    }
 }
 
 fn make_workdir() -> Result<PathBuf, Failure> {
@@ -631,6 +904,8 @@ fn make_workdir() -> Result<PathBuf, Failure> {
         state ^= state >> 7;
         state ^= state << 17;
         let root = base.join(format!("sv-probe-{}-{state:016x}", std::process::id()));
+        // Creation is exclusive: never adopt an existing directory (or its
+        // contents) merely because it happens to have our generated name.
         #[cfg(unix)]
         let created = {
             use std::os::unix::fs::DirBuilderExt;
@@ -800,8 +1075,6 @@ pub fn verify_candidate(
     progress: &mut dyn FnMut(&str),
 ) -> VerifyAttempt {
     let start = Instant::now();
-    let tolerate_vscode = super::fingerprint::probe_path(binary)
-        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
     let mut state = AttemptState {
         strategy,
         start,
@@ -819,21 +1092,40 @@ pub fn verify_candidate(
         let code = f.code();
         return state.fail(f, vec![], "failed", code);
     }
-    let timeout_secs = timeout_secs.max(1);
-    let timeout = Duration::from_secs(timeout_secs);
     let root = match make_workdir() {
         Ok(root) => root,
         Err(f) => return state.fail(f, vec![], "failed", 24),
     };
     let mut session = Session {
-        root: root.clone(),
+        root,
         keep: keep_workdir,
+        finished: false,
+        stopped: None,
         children: vec![],
         #[cfg(target_os = "windows")]
         jobs: vec![],
         #[cfg(target_os = "windows")]
         job_ok: vec![],
     };
+    let mut attempt = verify_in_session(binary, &mut session, timeout_secs, state, progress);
+    session.finish(&mut attempt);
+    attempt.duration_ms = start.elapsed().as_millis() as u64;
+    attempt
+}
+
+fn verify_in_session(
+    binary: &Path,
+    session: &mut Session,
+    timeout_secs: u64,
+    mut state: AttemptState<'_>,
+    progress: &mut dyn FnMut(&str),
+) -> VerifyAttempt {
+    let root = session.root.clone();
+    let tolerate_vscode = super::fingerprint::probe_path(binary)
+        .is_ok_and(|fingerprint| fingerprint.framework == Framework::VscodeFork);
+    let timeout_secs = timeout_secs.max(1);
+    let timeout = Duration::from_secs(timeout_secs);
+    let strategy = state.strategy;
     let decoy = root.join("decoy_home");
     let profile_a = root.join("profile-a");
     let profile_b = root.join("profile-b");
@@ -1031,12 +1323,12 @@ pub fn verify_candidate(
         let detail = format!(
             "probe-b exited early (code={code} after {ms}ms) while probe-a remained alive — single-instance lock collapsed"
         );
-        let _ = session.terminate_all();
+        let _ = session.shutdown();
         let f = Failure::ProbeSingleInstanceCollapse { detail };
         return state.fail(f, vec![], "failed", 23);
     }
     if let Some(code) = a_died {
-        let _ = session.terminate_all();
+        let _ = session.shutdown();
         let tail = tail_lines(&root.join("probe-a.stderr"), 20);
         let reason = if tail.trim().is_empty() {
             format!("probe-a exited early (code={code}) during the dual-instance check")
@@ -1050,7 +1342,7 @@ pub fn verify_candidate(
         return state.fail(f, vec![], "failed", 24);
     }
     if let Some(code) = b_died {
-        let _ = session.terminate_all();
+        let _ = session.shutdown();
         let tail = tail_lines(&root.join("probe-b.stderr"), 20);
         let reason = if tail.trim().is_empty() {
             format!("probe-b exited early (code={code}) during the dual-instance check")
@@ -1092,7 +1384,7 @@ pub fn verify_candidate(
         }
     }
     state.failing_phase = Some(3);
-    let orphans = session.terminate_all();
+    let orphans = session.shutdown();
     progress(&format!(
         "[probe] phase 3/4: teardown ({orphans} orphan processes)"
     ));
@@ -1161,4 +1453,129 @@ pub fn verify_candidate(
         return state.fail(f, vec![], dual, 24);
     }
     state.pass()
+}
+
+#[cfg(test)]
+mod workspace_cleanup_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_refuses_a_replaced_workspace_root_without_following_it() {
+        let root = make_workdir().unwrap();
+        let unrelated = make_workdir().unwrap();
+        let marker = unrelated.join("preserve");
+        fs::write(&marker, b"unrelated bytes").unwrap();
+        fs::remove_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&unrelated, &root).unwrap();
+        assert!(remove_owned_workspace(&root).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"unrelated bytes");
+        fs::remove_file(root).unwrap();
+        fs::remove_dir_all(unrelated).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_does_not_claim_success_while_a_native_lock_remains() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = make_workdir().unwrap();
+        let item = root.join("browser-state");
+        fs::write(&item, b"test-owned payload").unwrap();
+        let locked = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&item)
+            .unwrap();
+        let started = Instant::now();
+        let rejected = remove_owned_workspace(&root);
+        assert!(started.elapsed() >= Duration::from_millis(1250));
+        assert!(rejected.is_err(), "{rejected:?}");
+        assert!(root.is_dir());
+        drop(locked);
+        assert_eq!(fs::read(item).unwrap(), b"test-owned payload");
+        remove_owned_workspace(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_waits_for_a_temporary_native_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = make_workdir().unwrap();
+        let locked = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(root.join("browser-state"))
+            .unwrap();
+        let first = fs::remove_dir_all(&root).unwrap_err();
+        assert!(
+            matches!(first.raw_os_error(), Some(5 | 32 | 33 | 145)),
+            "{first}"
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(locked);
+        });
+        let removed = remove_owned_workspace(&root);
+        release.join().unwrap();
+        assert!(removed.is_ok(), "{removed:?}");
+        assert!(
+            fs::symlink_metadata(&root).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod probe_temp_environment_tests {
+    use super::*;
+
+    #[test]
+    fn probe_stages_private_temp_before_a_real_child_needs_it() {
+        let root = make_workdir().unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let decoy = root.join("decoy");
+            let first = root.join("profile-a");
+            let second = root.join("profile-b");
+            let baseline = prepare_workspace(&decoy, &first, &second).unwrap();
+            let strategy = CandidateStrategy {
+                tier: 2,
+                name: "test_private_profile_temp".into(),
+                args: vec![],
+                env: ["TMPDIR", "TEMP", "TMP"]
+                    .into_iter()
+                    .map(|key| (key.into(), "{profile_dir}/private tmp/session".into()))
+                    .collect(),
+                window_stamp: false,
+                caveats: vec![],
+            };
+            for profile in [&first, &second] {
+                let mut child = Command::new("mktemp");
+                configure_probe_environment(&mut child, &root, &strategy, profile, &decoy).unwrap();
+                assert_eq!(count_files(profile), 0, "setup is not app-written evidence");
+                let output = child.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let marker = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+                assert_eq!(
+                    marker.parent(),
+                    Some(profile.join("private tmp/session").as_path())
+                );
+                assert_eq!(
+                    count_files(profile),
+                    1,
+                    "the real process wrote the only file"
+                );
+            }
+            assert!(diff_snapshots(&baseline, &snapshot_tree(&decoy), false).is_empty());
+        });
+        fs::remove_dir_all(root).unwrap();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    }
 }

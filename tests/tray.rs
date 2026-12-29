@@ -85,6 +85,131 @@ fn tray_menu_lists_profiles_usage_and_create_actions() {
 }
 
 #[test]
+fn quick_create_skips_retained_and_occupied_profile_names() {
+    let base = tmp("create-after-keep-data");
+    add_profile(&base, "cursor", "work", None, None).unwrap();
+    let preserved = profile_dir(&base, "cursor", "work").join("data/settings.json");
+    fs::write(&preserved, b"retained original settings").unwrap();
+    remove_profile(&base, "cursor", "work", false).unwrap();
+    add_profile(&base, "cursor", "home", None, None).unwrap();
+    let other_home = profile_dir(&base, "cursor", "home").join("data/untouched-settings");
+    fs::write(&other_home, b"registered other account").unwrap();
+    let occupied = profile_dir(&base, "cursor", "profile-2");
+    fs::write(&occupied, b"an unrelated existing file").unwrap();
+
+    let action = tray_menu(&base)
+        .unwrap()
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            TrayMenuItem::Action {
+                action: ref action @ TrayAction::Create { ref app, .. },
+                enabled: true,
+                ..
+            } if app == "cursor" => Some(action.clone()),
+            _ => None,
+        })
+        .expect("create action remains available");
+    assert_eq!(
+        action,
+        TrayAction::Create {
+            app: "cursor".into(),
+            profile: "profile-3".into(),
+        }
+    );
+    execute_tray_action(&base, &action).unwrap();
+    let new_data = profile_dir(&base, "cursor", "profile-3").join("data");
+    assert!(new_data.is_dir());
+    let launch = TrayAction::Launch {
+        app: "cursor".into(),
+        profile: "profile-3".into(),
+    };
+    let options = RunOptions {
+        binary_path: Some(common::canary_app()),
+        no_oauth_warn: true,
+        ..RunOptions::default()
+    };
+    for _ in 0..2 {
+        execute_tray_action_with(&base, &launch, &options, &mut |_| {}).unwrap();
+        assert!(new_data.join("token.txt").is_file());
+    }
+    assert_eq!(fs::read(preserved).unwrap(), b"retained original settings");
+    assert_eq!(fs::read(other_home).unwrap(), b"registered other account");
+    assert_eq!(fs::read(occupied).unwrap(), b"an unrelated existing file");
+    assert_eq!(load_store(&base).unwrap().len(), 2);
+    remove_profile(&base, "cursor", "home", true).unwrap();
+    remove_profile(&base, "cursor", "profile-3", true).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn tray_refuses_to_measure_or_act_on_redirected_profile_folders() {
+    let base = tmp("redirected-profile-menu");
+    let outside = tmp("redirected-profile-menu-foreign");
+    let outside_bytes = b"x".repeat(35119);
+    fs::write(outside.join("untouched"), &outside_bytes).unwrap();
+    add_profile(&base, "cursor", "work", None, None).unwrap();
+    let folder = profile_dir(&base, "cursor", "work");
+    let backup = folder.with_file_name("real-work");
+    fs::rename(&folder, &backup).unwrap();
+    let missing = tray_menu(&base).unwrap();
+    assert!(missing.items.iter().any(|item| matches!(
+        item, TrayMenuItem::Header(text)
+            if text.starts_with("Cursor / work") && text.contains("folder missing")
+    )));
+    assert!(missing.items.iter().any(|item| matches!(
+        item, TrayMenuItem::Action {label, enabled: false, .. } if label == "Launch Cursor (work)"
+    )));
+    assert!(missing.items.iter().any(|item| matches!(
+        item, TrayMenuItem::Action {label, enabled: true, .. } if label == "Purge Cursor (work)"
+    )));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(&folder)
+        .arg(&outside)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(disk_usage(&folder), 0);
+    let live_menu = tray_menu(&base).unwrap();
+    assert!(live_menu.items.iter().any(|item| matches!(
+        item, TrayMenuItem::Header(text)
+            if text.starts_with("Cursor / work") && text.contains("folder unavailable")
+    )));
+    for expected in ["Launch", "Purge"] {
+        assert!(live_menu.items.iter().any(|item| matches!(
+            item, TrayMenuItem::Action {label, enabled: false, .. }
+                if label.starts_with(expected) && label.contains("Cursor (work)")
+        )));
+    }
+    assert!(live_menu.items.iter().any(|item| matches!(
+        item,
+        TrayMenuItem::Action {
+            action: TrayAction::Create { app, profile },
+            enabled: true,
+            ..
+        } if app == "cursor" && profile == "home"
+    )));
+    assert_eq!(fs::read(outside.join("untouched")).unwrap(), outside_bytes);
+    #[cfg(unix)]
+    fs::remove_file(&folder).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&folder).unwrap();
+    fs::rename(&backup, &folder).unwrap();
+    assert!(tray_menu(&base).unwrap().items.iter().any(|item| matches!(
+        item, TrayMenuItem::Action {label, enabled: true, .. } if label == "Launch Cursor (work)"
+    )));
+    remove_profile(&base, "cursor", "work", true).unwrap();
+    fs::remove_dir_all(base).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
 fn format_bytes_is_stable_and_disk_usage_ignores_symlinks() {
     assert_eq!(format_bytes(0), "0 B");
     assert_eq!(format_bytes(1023), "1023 B");
@@ -184,4 +309,30 @@ fn profile_disk_usage_does_not_follow_directory_links() {
     let data = profile_dir(&base, "cursor", "linked").join("data");
     std::os::unix::fs::symlink(&outside, data.join("extensions")).unwrap();
     assert_eq!(disk_usage(&data), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tray_launch_reports_a_vendor_nonzero_exit_instead_of_success() {
+    let base = tmp("exited-app");
+    add_profile(&base, "cursor", "work", None, None).unwrap();
+    let action = TrayAction::Launch {
+        app: "cursor".into(),
+        profile: "work".into(),
+    };
+    let opts = RunOptions {
+        binary_path: Some(PathBuf::from("/usr/bin/false")),
+        no_oauth_warn: true,
+        ..RunOptions::default()
+    };
+    let failure = execute_tray_action_with(&base, &action, &opts, &mut |_| {})
+        .expect_err("an unsuccessful vendor exit must not appear as successful tray launch");
+    assert!(failure.to_string().contains("exited with status 1"));
+    let success = RunOptions {
+        binary_path: Some(PathBuf::from("/usr/bin/true")),
+        ..opts
+    };
+    execute_tray_action_with(&base, &action, &success, &mut |_| {}).unwrap();
+    assert!(profile_dir(&base, "cursor", "work").join("data").is_dir());
+    fs::remove_dir_all(base).unwrap();
 }

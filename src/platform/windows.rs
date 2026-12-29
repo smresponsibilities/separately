@@ -2,6 +2,7 @@ use crate::{Failure, Recipe};
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +25,8 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY,
-    KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    KEY_WRITE, REG_CREATED_NEW_KEY, REG_CREATE_KEY_DISPOSITION, REG_OPTION_NON_VOLATILE, REG_SZ,
+    REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 use windows::Win32::UI::Shell::PropertiesSystem::{
@@ -592,23 +594,83 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
     (None, checked)
 }
 
-pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    dir.join(format!("{}-{}.lnk", recipe.id, profile))
+const WINDOW_RECEIPT: &str = "windows-aumid.txt";
+const OWNER_VALUE: &str = "SeparatelyOwnerV1";
+
+fn invalid_launcher(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
-pub fn write_launcher(
-    dir: &Path,
-    recipe: &Recipe,
-    profile: &str,
-    icon: &Path,
-) -> std::io::Result<PathBuf> {
-    let lnk = launcher_path(dir, recipe, profile);
-    let target = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("separately.exe"));
-    let args = format!("run {} {}", recipe.id, profile);
-    let aumid = format!("Separately.{}.{}", recipe.id, profile);
-    let display = format!("{} ({})", recipe.name, profile);
-    write_lnk(&lnk, &target, &args, icon, &aumid, &display).map_err(std::io::Error::other)?;
-    Ok(lnk)
+fn shell_path(path: &Path) -> io::Result<String> {
+    let text = path
+        .to_str()
+        .filter(|text| path.is_absolute() && !text.chars().any(char::is_control))
+        .ok_or_else(|| {
+            invalid_launcher(
+                "Windows launcher paths must be absolute Unicode without control characters",
+            )
+        })?;
+    // canonicalize emits Win32 verbatim paths. Preserve their resolved target
+    // while presenting ordinary drive/UNC spelling to Shell and the app.
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return Ok(format!(r"\\{unc}"));
+    }
+    if let Some(dos) = text.strip_prefix(r"\\?\") {
+        if dos.as_bytes().get(1) == Some(&b':') {
+            return Ok(dos.to_owned());
+        }
+    }
+    Ok(text.to_owned())
+}
+
+struct NativeRegistration {
+    id: String,
+    store: String,
+    owner: String,
+}
+
+impl NativeRegistration {
+    fn new(base: &Path, app: &str, profile: &str) -> io::Result<Self> {
+        let store = shell_path(&fs::canonicalize(base)?)?;
+        let id = super::windows_identity::app_id(&store, app, profile);
+        let owner = format!("{store}\n{app}\n{profile}");
+        Ok(Self { id, store, owner })
+    }
+
+    fn key(&self) -> String {
+        format!(r"Software\Classes\AppUserModelId\{}", self.id)
+    }
+}
+
+fn shortcut_path(dir: &Path, app: &str, profile: &str) -> PathBuf {
+    dir.join(format!("{app}-{profile}.lnk"))
+}
+
+fn receipt_matches(dir: &Path, id: &str) -> bool {
+    let path = dir.join(WINDOW_RECEIPT);
+    if !fs::symlink_metadata(&path).is_ok_and(|md| md.is_file() && md.len() == id.len() as u64) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take((id.len() + 1) as u64).read_to_end(&mut bytes))
+        .is_ok()
+        && bytes == id.as_bytes()
+}
+
+pub fn registered_app_id(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<String> {
+    let native = NativeRegistration::new(base, app, profile).ok()?;
+    if receipt_matches(dir, &native.id) && native.owns(HKEY_CURRENT_USER) {
+        Some(native.id)
+    } else {
+        None
+    }
+}
+
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    registered_app_id(base, dir, app, profile)?;
+    let path = shortcut_path(dir, app, profile);
+    fs::symlink_metadata(&path).ok()?.is_file().then_some(path)
 }
 
 unsafe fn set_prop(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> Result<(), String> {
@@ -644,7 +706,11 @@ pub fn write_lnk(
         set_prop(
             &store,
             &PKEY_APPUSERMODEL_RELAUNCH_COMMAND,
-            &format!("\"{}\" {}", target.display(), args),
+            &format!(
+                "{} {}",
+                super::windows_identity::quote(&target.to_string_lossy()),
+                args
+            ),
         )?;
         set_prop(&store, &PKEY_APPUSERMODEL_RELAUNCH_NAME, display)?;
         set_prop(
@@ -662,73 +728,159 @@ pub fn write_lnk(
     }
 }
 
-pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
-    let _ = fs::remove_file(launcher_path(dir, recipe, profile));
-    let sub = aumid_key(recipe, profile);
-    if let Some(key) = reg_open(HKEY_CURRENT_USER, &sub) {
+fn set_registry_string(key: HKEY, value: &str, data: &str) -> windows::core::Result<()> {
+    let name = HSTRING::from(value);
+    let bytes: Vec<u8> = data
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    unsafe { RegSetValueExW(key, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(&bytes)).ok() }
+}
+
+impl NativeRegistration {
+    fn owns(&self, root: HKEY) -> bool {
+        let Some(key) = reg_open(root, &self.key()) else {
+            return false;
+        };
+        let name = HSTRING::from(OWNER_VALUE);
+        let expected: Vec<u8> = self
+            .owner
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut value = vec![0; expected.len()];
+        let mut size = value.len() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
         unsafe {
+            let read = RegQueryValueExW(
+                key,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(value.as_mut_ptr()),
+                Some(&mut size),
+            )
+            .is_ok();
             let _ = RegCloseKey(key);
+            read && kind == REG_SZ && size as usize == expected.len() && value == expected
         }
     }
-    unsafe {
-        let name = HSTRING::from(sub);
-        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr()));
+
+    fn delete_if_owned(&self, root: HKEY) -> bool {
+        if !self.owns(root) {
+            return false;
+        }
+        let name = HSTRING::from(self.key());
+        unsafe { RegDeleteKeyW(root, PCWSTR(name.as_ptr())).is_ok() }
     }
-}
 
-fn aumid_key(recipe: &Recipe, profile: &str) -> String {
-    format!(
-        "Software\\Classes\\AppUserModelId\\Separately.{}.{}",
-        recipe.id, profile
-    )
-}
-
-/// Registers HKCU\Software\Classes\AppUserModelId\Separately.<app>.<profile>
-/// with the profile's display name and badged icon.
-pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
-    let sub = aumid_key(recipe, profile);
-    let icon = dir.join("icon.ico");
-    let display = format!("{} ({})", recipe.name, profile);
-    unsafe {
+    fn register(&self, root: HKEY, display: &str, icon: &str) -> io::Result<()> {
+        let name = HSTRING::from(self.key());
         let mut key = HKEY::default();
-        let name = HSTRING::from(sub.as_str());
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(name.as_ptr()),
-            0,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut key,
-            None,
-        )
-        .ok()
-        .map_err(|e| Failure::PartialSetupRolledBack {
-            step: "aumid".into(),
-            source: e.to_string(),
-        })?;
-        let set = |value: &str, data: &str| -> Result<(), String> {
-            let v = HSTRING::from(value);
-            let d = HSTRING::from(data);
-            let bytes: Vec<u8> = d
-                .as_wide()
-                .iter()
-                .flat_map(|c| c.to_le_bytes())
-                .chain([0u8, 0u8])
-                .collect();
-            RegSetValueExW(key, PCWSTR(v.as_ptr()), 0, REG_SZ, Some(bytes.as_slice()))
-                .ok()
-                .map_err(|e| format!("SetValue({value}): {e}"))
-        };
-        let icon_s = icon.to_string_lossy().into_owned();
-        let res = set("DisplayName", &display).and_then(|_| set("IconUri", &icon_s));
-        let _ = RegCloseKey(key);
-        res.map_err(|source| Failure::PartialSetupRolledBack {
-            step: "aumid".into(),
-            source,
-        })
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        unsafe {
+            RegCreateKeyExW(
+                root,
+                PCWSTR(name.as_ptr()),
+                0,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE | KEY_WOW64_64KEY,
+                None,
+                &mut key,
+                Some(&mut disposition),
+            )
+            .ok()
+            .map_err(io::Error::other)?;
+        }
+        if disposition != REG_CREATED_NEW_KEY {
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Windows AppUserModelId registration is occupied",
+            ));
+        }
+        let result = set_registry_string(key, OWNER_VALUE, &self.owner)
+            .and_then(|()| set_registry_string(key, "DisplayName", display))
+            .and_then(|()| set_registry_string(key, "IconUri", icon));
+        unsafe {
+            let _ = RegCloseKey(key);
+            if result.is_err() {
+                // Only this invocation's newly created key, never an existing key.
+                let _ = RegDeleteKeyW(root, PCWSTR(name.as_ptr()));
+            }
+        }
+        result.map_err(io::Error::other)
     }
+}
+
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    let Ok(native) = NativeRegistration::new(base, app, profile) else {
+        return;
+    };
+    if receipt_matches(dir, &native.id) && native.delete_if_owned(HKEY_CURRENT_USER) {
+        let _ = fs::remove_file(shortcut_path(dir, app, profile));
+        let _ = fs::remove_file(dir.join(WINDOW_RECEIPT));
+    }
+}
+
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    let Ok(native) = NativeRegistration::new(base, app, profile) else {
+        return vec![];
+    };
+    vec![
+        format!("shortcut: {}", shortcut_path(dir, app, profile).display()),
+        format!("registry: HKCU\\{}", native.key()),
+    ]
+}
+
+fn finish_registration(base: &Path, dir: &Path, recipe: &Recipe, profile: &str) -> io::Result<()> {
+    let native = NativeRegistration::new(base, &recipe.id, profile)?;
+    let target = PathBuf::from(shell_path(&fs::canonicalize(std::env::current_exe()?)?)?);
+    let icon = PathBuf::from(shell_path(&fs::canonicalize(dir.join("icon.ico"))?)?);
+    let recipes = shell_path(&std::path::absolute(crate::local_recipes_dir())?)?;
+    let args = super::windows_identity::arguments(&native.store, &recipes, &recipe.id, profile);
+    let display = format!("{} ({})", recipe.name, profile);
+    let lnk = shortcut_path(dir, &recipe.id, profile);
+    if !matches!(fs::symlink_metadata(&lnk), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Windows shortcut location is occupied",
+        ));
+    }
+    native.register(HKEY_CURRENT_USER, &display, &icon.to_string_lossy())?;
+    let result = (|| {
+        write_lnk(&lnk, &target, &args, &icon, &native.id, &display).map_err(io::Error::other)?;
+        fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(WINDOW_RECEIPT))?
+            .write_all(native.id.as_bytes())
+    })();
+    if result.is_err() {
+        let _ = native.delete_if_owned(HKEY_CURRENT_USER);
+        let _ = fs::remove_file(lnk);
+    }
+    result
+}
+
+pub fn after_commit(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+) -> Result<(), Failure> {
+    finish_registration(base, dir, recipe, profile).map_err(|error| {
+        Failure::PartialSetupRolledBack {
+            step: "Windows shell registration".into(),
+            source: error.to_string(),
+        }
+    })
 }
 
 pub fn check_supported(_target: &Path) -> Result<(), Failure> {
@@ -747,10 +899,88 @@ pub fn bwrap_plan(
     _args: Vec<String>,
     _extra_binds: Vec<PathBuf>,
     _env: Vec<(String, String)>,
-) -> Vec<String> {
-    Vec::new()
+) -> (Vec<String>, Option<usize>) {
+    (Vec::new(), None)
 }
 
 pub fn run_tray(base: &Path) -> Result<(), Failure> {
     super::windows_tray::run(base)
+}
+
+#[cfg(test)]
+mod native_registry_tests {
+    use super::*;
+    use windows::Win32::System::Registry::RegDeleteTreeW;
+
+    /// A private, ephemeral registry subtree. The production routines never
+    /// use any live AppUserModelID location during this ownership test.
+    struct Fixture(HKEY, HSTRING);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(self.1.as_ptr()));
+            }
+        }
+    }
+
+    #[test]
+    fn private_registry_rejects_foreign_and_legacy_keys_without_replacing_or_deleting_them() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = HSTRING::from(format!(
+            r"Software\SeparatelyNativeTest-{}-{now}",
+            std::process::id()
+        ));
+        let mut key = HKEY::default();
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(path.as_ptr()),
+                0,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+                None,
+                &mut key,
+                Some(&mut disposition),
+            )
+            .ok()
+            .unwrap();
+        }
+        assert_eq!(disposition, REG_CREATED_NEW_KEY);
+        let root = Fixture(key, path);
+        let fixture = |id: &str, owner: &str| NativeRegistration {
+            id: id.to_owned(),
+            store: String::new(),
+            owner: owner.to_owned(),
+        };
+        let a = fixture("Separately.StoreV1.cursor.work.test-a", "store A");
+        let b = fixture("Separately.StoreV1.cursor.work.test-b", "store B");
+        let foreign = fixture(&b.id, "other owner");
+        let legacy = fixture("Separately.cursor.work", "legacy fixture owner");
+        a.register(root.0, "A", "A.ico").unwrap();
+        foreign.register(root.0, "Foreign", "Other.ico").unwrap();
+        legacy.register(root.0, "Legacy", "legacy.ico").unwrap();
+        assert_eq!(
+            b.register(root.0, "B", "B.ico").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(!b.delete_if_owned(root.0));
+        assert!(foreign.owns(root.0));
+        assert!(a.delete_if_owned(root.0));
+        assert!(!a.owns(root.0));
+        assert!(foreign.owns(root.0) && legacy.owns(root.0));
+        let key = reg_open(root.0, &b.key()).unwrap();
+        assert_eq!(
+            reg_string(key, Some("DisplayName")).as_deref(),
+            Some("Foreign")
+        );
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+    }
 }

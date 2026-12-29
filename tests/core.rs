@@ -462,7 +462,15 @@ fn corrupt_store_is_backed_up() {
         std::fs::read_to_string(&backup).unwrap(),
         "{ this is not json"
     );
-    assert_eq!(corrupt_backups(&base), vec![backup]);
+    // Recovery operates under the canonical store lease. On Windows the
+    // temp path can use an 8.3 alias while the receipt uses a verbatim path.
+    // Compare actual backup identity without dropping the one-file assertion.
+    let written = corrupt_backups(&base);
+    assert_eq!(written.len(), 1);
+    assert_eq!(
+        std::fs::canonicalize(&written[0]).unwrap(),
+        std::fs::canonicalize(&backup).unwrap()
+    );
     assert!(!base.join("profiles.json").exists());
     // A second corruption keeps the first backup.
     std::fs::write(base.join("profiles.json"), "{ broken again").unwrap();
@@ -585,36 +593,38 @@ fn plan_json_is_a_golden_snapshot() {
     let esc = sep.replace('\\', "\\\\");
     let dir = format!("golden{esc}profiles{esc}fixture{esc}work{esc}data");
     #[cfg(target_os = "macos")]
-    let wrapper = {
-        let apps = std::env::var_os("SEPARATELY_APPS_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                    .join("Applications")
-                    .join("Separately")
-            });
-        format!(
-            ",\"wrapper\":\"{}\"",
-            apps.join("Fixture (work).app").display()
-        )
-    };
-    #[cfg(not(target_os = "macos"))]
-    let wrapper = String::new();
+    let wrapper = ",\"wrapper\":null";
+    #[cfg(target_os = "linux")]
+    let wrapper = ",\"launcher\":null";
+    #[cfg(windows)]
+    let wrapper = "";
     let expected = format!(
         "{{\"app\":\"fixture\",\"args\":[\"--user-data-dir={dir}\",\"--class=separately-fixture-work\"],\"binary\":\"canary\",\"data_dir\":\"{dir}\",\"env\":[[\"SEPARATELY_PROFILE_DIR\",\"{dir}\"]],\"isolation_mode\":\"flag-only\",\"oauth_guidance\":\"none\",\"oauth_mode\":\"none\",\"profile\":\"work\"{wrapper}}}\n"
     );
     assert_eq!(json, expected);
     let again = plan_json(&recipe, &base, "work", false, None).unwrap();
     assert_eq!(json, again);
-    let overridden = plan_json(
-        &recipe,
-        &base,
-        "work",
-        false,
-        Some(Path::new("/opt/canary")),
-    )
-    .unwrap();
-    assert!(overridden.contains("\"binary\":\"/opt/canary\""));
+    // A slash-rooted path lacks a drive and is not absolute on Windows.
+    // Use a native absolute fixture and check the *complete* JSON again.
+    #[cfg(windows)]
+    let native_absolute = Path::new(r"C:\Sample Applications\canary.exe");
+    #[cfg(not(windows))]
+    let native_absolute = Path::new("/opt/Sample Applications/canary");
+    let render = |path: &Path| plan_json(&recipe, &base, "work", false, Some(path)).unwrap();
+    let expected_with = |path: &Path| {
+        expected.replace(
+            "\"binary\":\"canary\"",
+            &format!(
+                "\"binary\":\"{}\"",
+                path.to_str().unwrap().replace('\\', "\\\\")
+            ),
+        )
+    };
+    assert!(native_absolute.is_absolute());
+    assert_eq!(render(native_absolute), expected_with(native_absolute));
+    let relative = Path::new("portable canary.exe");
+    let anchored = std::env::current_dir().unwrap().join(relative);
+    assert_eq!(render(relative), expected_with(&anchored));
     if os_key() == "linux" {
         let sandboxed = plan_json(&recipe, &base, "work", true, None).unwrap();
         assert!(sandboxed.contains("\"isolation_mode\":\"bubblewrap\""));
@@ -742,16 +752,37 @@ fn proxy_is_stored_and_injected_into_the_plan() {
         .get(&("cursor".to_string(), "proxied".to_string()))
         .unwrap();
     assert_eq!(entry.proxy.as_deref(), Some("http://127.0.0.1:8080"));
-    let r = find_recipe("cursor").unwrap();
+    let mut r = find_recipe("cursor").unwrap();
+    r.env
+        .insert("HTTP_PROXY".into(), "http://recipe.test:8080".into());
+    r.env
+        .insert("HTTPS_PROXY".into(), "http://recipe.test:8443".into());
     let spec = plan_spec(&r, &base, "proxied", false, None).unwrap();
+    for name in ["HTTP_PROXY", "HTTPS_PROXY"] {
+        let matching: Vec<_> = spec
+            .env
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(
+            matching,
+            ["http://127.0.0.1:8080"],
+            "duplicate or wrong {name}"
+        );
+    }
+    #[cfg(not(windows))]
+    for name in ["http_proxy", "https_proxy"] {
+        assert!(spec
+            .env
+            .iter()
+            .any(|(key, value)| key == name && value == "http://127.0.0.1:8080"));
+    }
+    #[cfg(windows)]
     assert!(spec
         .env
         .iter()
-        .any(|(k, v)| k == "HTTP_PROXY" && v == "http://127.0.0.1:8080"));
-    assert!(spec
-        .env
-        .iter()
-        .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8080"));
+        .all(|(key, _)| !matches!(key.as_str(), "http_proxy" | "https_proxy")));
     let json = plan_json(&r, &base, "proxied", false, None).unwrap();
     assert!(
         json.contains("[\"HTTP_PROXY\",\"http://127.0.0.1:8080\"]"),

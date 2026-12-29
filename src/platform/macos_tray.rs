@@ -1,4 +1,4 @@
-use crate::tray::{execute_tray_action, tray_menu, TrayAction, TrayMenuItem};
+use crate::tray::{TrayAction, TrayFeedback, TrayMenuItem};
 use crate::Failure;
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
@@ -27,11 +27,12 @@ extern "C" {
 struct MacTrayState {
     base: PathBuf,
     actions: Mutex<Vec<TrayAction>>,
+    feedback: TrayFeedback,
 }
 
 unsafe extern "C" fn build_menu(ctx: *mut c_void, builder: MacMenuBuilder) {
     let state = &*(ctx as *const MacTrayState);
-    let menu = match tray_menu(&state.base) {
+    let menu = match state.feedback.menu(&state.base) {
         Ok(m) => m,
         Err(f) => {
             if let Ok(text) = CString::new(format!("Separately: {f}")) {
@@ -85,10 +86,7 @@ unsafe extern "C" fn run_action(ctx: *mut c_void, index: i32) -> i32 {
         }
         actions[index as usize].clone()
     };
-    let base = state.base.clone();
-    std::thread::spawn(move || {
-        let _ = execute_tray_action(&base, &action);
-    });
+    state.feedback.dispatch(state.base.clone(), action);
     0
 }
 
@@ -96,6 +94,7 @@ pub fn run(base: &Path) -> Result<(), Failure> {
     let state = MacTrayState {
         base: base.to_path_buf(),
         actions: Mutex::new(Vec::new()),
+        feedback: TrayFeedback::default(),
     };
     let status = unsafe {
         separately_tray_macos_run(

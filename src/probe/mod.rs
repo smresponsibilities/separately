@@ -7,14 +7,19 @@ mod os_linux;
 mod os_macos;
 #[cfg(target_os = "windows")]
 mod os_windows;
+mod output;
 mod report;
 mod verify;
 
 use crate::Failure;
 
-pub use emit::{derive_recipe_id, render_recipe, render_recipe_verified, write_recipe_atomic};
+pub use emit::{
+    derive_recipe_id, render_recipe, render_recipe_verified, validate_recipe_id,
+    write_recipe_atomic,
+};
 pub use fingerprint::{probe_path, CandidateStrategy, Confidence, Framework, ProbeFingerprint};
 pub use ladder::{run_ladder, LadderResult};
+pub use output::check_probe_outputs;
 pub use report::{render_report, write_report_atomic, ProgressStream, ReportData};
 pub use verify::{
     verify_candidate, LeakEntry, VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS, STABILIZATION_MILLIS,

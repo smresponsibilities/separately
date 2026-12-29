@@ -35,6 +35,163 @@ fn exe_path(root: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
+fn telegram_uses_native_profile_binding_not_embedded_webview_detection() {
+    let root = tmp("telegram-native-workdir");
+    let telegram = exe_path(&root, "Telegram");
+    let markers = b"MZ\0Telegram Desktop\0-workdir\0WebView2Loader.dll\0";
+    write_executable(&telegram, markers);
+    write_file(
+        &root.join("WebView2Loader.dll"),
+        b"embedded webview fixture",
+    );
+
+    let result = probe_path(&telegram).unwrap();
+    assert_eq!(result.framework.as_str(), "telegram_desktop");
+    assert!(result.requires_verify);
+    assert_eq!(result.candidate_strategies.len(), 2);
+    for strategy in &result.candidate_strategies {
+        assert_eq!(strategy.args, ["-workdir", "{profile_dir}"]);
+        assert_eq!(
+            strategy
+                .env
+                .get("WEBVIEW2_USER_DATA_FOLDER")
+                .map(String::as_str),
+            cfg!(windows).then_some("{profile_dir}/webview2")
+        );
+    }
+    let yaml = render_recipe(&result, &result.candidate_strategies[0], "custom-telegram").unwrap();
+    let recipe = parse_recipe(&yaml).unwrap();
+    let plan = build_command(&recipe, &root, "work", false, Some(&telegram)).unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            plan.working_dir,
+            Some(root.join("profiles/custom-telegram/work/data"))
+        );
+    }
+
+    let decoy = exe_path(&root, "not-telegram");
+    write_executable(&decoy, markers);
+    assert_ne!(
+        probe_path(&decoy).unwrap().framework.as_str(),
+        "telegram_desktop"
+    );
+    write_executable(&telegram, b"MZ\0Telegram Desktop\0WebView2Loader.dll\0");
+    assert_ne!(
+        probe_path(&telegram).unwrap().framework.as_str(),
+        "telegram_desktop"
+    );
+}
+
+#[test]
+fn keepassxc_uses_verified_profile_files_and_refuses_filename_only_matches() {
+    let root = tmp("keepassxc-native-settings");
+    let exe = exe_path(&root, "KeePassXC");
+    let markers = b"MZ\0org.keepassxc.KeePassXC\0KPXC_CONFIG_LOCAL\0localconfig\0";
+    write_executable(&exe, markers);
+    let fp = probe_path(&exe).unwrap();
+    assert_eq!(fp.framework.as_str(), "keepassxc");
+    assert!(fp.requires_verify);
+    assert_eq!(fp.candidate_strategies.len(), 1);
+    let strategy = &fp.candidate_strategies[0];
+    assert_eq!(strategy.name, "keepassxc_profile_configs_plus_env");
+    assert_eq!(strategy.window_stamp, cfg!(windows));
+    assert_eq!(
+        strategy.args,
+        [
+            "--config",
+            "{profile_dir}/keepassxc.ini",
+            "--localconfig",
+            "{profile_dir}/keepassxc-local.ini"
+        ]
+    );
+    assert!(strategy.env.contains_key("TMPDIR"));
+    assert!(strategy.env.contains_key("TEMP"));
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            strategy.env.get("XDG_CACHE_HOME").map(String::as_str),
+            Some("{profile_dir}/cache")
+        );
+    }
+    let yaml = render_recipe(&fp, strategy, "vault-fixture").unwrap();
+    let recipe = parse_recipe(&yaml).unwrap();
+    assert_eq!(recipe.verification.tier, VerificationTier::Untested);
+    assert!(recipe.shareable_paths.is_empty());
+    for name in ["work", "personal"] {
+        let base = root.join("private café profiles");
+        let config_root = profile_dir(&base, &recipe.id, name).join("data");
+        let spec = build_command(&recipe, &base, name, false, Some(&exe)).unwrap();
+        assert_eq!(Path::new(&spec.args[1]), config_root.join("keepassxc.ini"));
+        assert_eq!(
+            Path::new(&spec.args[3]),
+            config_root.join("keepassxc-local.ini")
+        );
+    }
+    let unrelated = exe_path(&root, "other");
+    write_executable(&unrelated, markers);
+    assert_ne!(
+        probe_path(&unrelated).unwrap().framework.as_str(),
+        "keepassxc"
+    );
+    write_executable(&exe, b"MZ\0org.keepassxc.KeePassXC\0localconfig\0");
+    assert_ne!(probe_path(&exe).unwrap().framework.as_str(), "keepassxc");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn libreoffice_bootstrap_requires_matching_launcher_and_product() {
+    let root = tmp("libreoffice-bootstrap");
+    let program = root.join("program");
+    let exe = exe_path(&program, "soffice");
+    let bootstrap = program.join(if cfg!(windows) {
+        "bootstrap.ini"
+    } else {
+        "bootstraprc"
+    });
+    write_executable(&exe, b"MZ\x90\x00");
+    write_file(&bootstrap, b"[Bootstrap]\r\nProductKey=LibreOffice 26.8\r\nUserInstallation=$SYSUSERCONFIG/LibreOffice/4\r\n");
+    let fp = probe_path(&exe).unwrap();
+    assert_eq!(fp.framework.as_str(), "libreoffice");
+    assert!(fp.requires_verify);
+    assert!(fp
+        .matched_markers
+        .iter()
+        .any(|p| p.file_name() == bootstrap.file_name()));
+    assert_eq!(fp.candidate_strategies.len(), 1);
+    let candidate = &fp.candidate_strategies[0];
+    assert_eq!(candidate.name, "libreoffice_profile_url_plus_env");
+    assert_eq!(candidate.args, ["-env:UserInstallation={profile_dir_uri}"]);
+    assert!(candidate.env.contains_key("TMPDIR"));
+    assert!(candidate.env.contains_key("TEMP"));
+    let yaml = render_recipe(&fp, candidate, "office-fixture").unwrap();
+    let recipe = parse_recipe(&yaml).unwrap();
+    let profiles = root.join("profiles café#100%");
+    for profile in ["work", "personal"] {
+        let plan = build_command(&recipe, &profiles, profile, false, Some(&exe)).unwrap();
+        let file_url = plan.args[0]
+            .strip_prefix("-env:UserInstallation=file:///")
+            .unwrap();
+        assert!(
+            file_url.ends_with(&format!(
+                "/profiles%20caf%C3%A9%23100%25/profiles/office-fixture/{profile}/data"
+            )),
+            "{file_url}"
+        );
+        assert!(!file_url.contains(['\\', ' ', '#']));
+    }
+    let different_exe = exe_path(&program, "unrelated");
+    write_executable(&different_exe, b"MZ\x90\x00");
+    assert_ne!(
+        probe_path(&different_exe).unwrap().framework.as_str(),
+        "libreoffice"
+    );
+    write_file(
+        &bootstrap,
+        b"[Bootstrap]\nProductKey=AnotherSuite\nUserInstallation=$SYSUSERCONFIG/OtherSuite/4\n",
+    );
+    assert_ne!(probe_path(&exe).unwrap().framework.as_str(), "libreoffice");
+}
+
+#[test]
 fn fingerprints_a_generic_electron_bundle() {
     let root = tmp("electron");
     let exe = exe_path(&root, "electron-app");
@@ -268,14 +425,13 @@ fn gecko_is_detected_from_omni_ja_and_xul() {
     assert_eq!(fingerprint.framework, Framework::Gecko);
     assert_eq!(fingerprint.confidence, Confidence::High);
     let first = &fingerprint.candidate_strategies[0];
-    assert_eq!(
-        first.args,
-        vec![
-            "--profile".to_string(),
-            "{profile_dir}".to_string(),
-            "--no-remote".to_string()
-        ]
-    );
+    let mut exact = vec!["--profile", "{profile_dir}", "--no-remote"];
+    if cfg!(windows) {
+        exact.push("--wait-for-browser");
+    }
+    assert_eq!(first.args, exact);
+    assert_eq!(fingerprint.candidate_strategies[1].args, exact);
+    assert!(fingerprint.candidate_strategies[2].args.is_empty());
     assert!(first.args.contains(&"--profile".to_string()));
     assert!(first.args.contains(&"{profile_dir}".to_string()));
     assert!(first.args.contains(&"--no-remote".to_string()));

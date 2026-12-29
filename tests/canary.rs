@@ -64,6 +64,57 @@ fn same_data_dir_hits_lock_collision() {
 }
 
 #[test]
+fn explicit_bare_filename_is_relative_to_the_callers_installation() {
+    let h = home("explicit-relative-installation");
+    let selected = h.join("preferred installation");
+    let alternate = h.join("other installation");
+    let filename = if cfg!(windows) {
+        "fixture-app.exe"
+    } else {
+        "fixture-app"
+    };
+    fs::create_dir(&selected).unwrap();
+    fs::create_dir(&alternate).unwrap();
+    fs::copy(common::canary_app(), selected.join(filename)).unwrap();
+    // Both are ordinary runnable fixtures. Only the canary accepts the recipe
+    // arguments and writes the exact token. A second PATH search runs the
+    // test's copy of the Separately CLI instead of the requested canary.
+    fs::copy(env!("CARGO_BIN_EXE_separately"), alternate.join(filename)).unwrap();
+    let apps = h.join("apps");
+    let invoke = |args: &[&str]| {
+        separately()
+            .current_dir(&selected)
+            .args(args)
+            .env("SEPARATELY_HOME", &h)
+            .env("SEPARATELY_APPS_DIR", &apps)
+            .env("XDG_DATA_HOME", &h)
+            .env("PATH", &alternate)
+            .env("CANARY_TOKEN", "chosen-from-the-caller-directory")
+            .output()
+            .unwrap()
+    };
+    let added = invoke(&["add", "cursor", "work"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let output = invoke(&["run", "cursor", "work", "--binary-path", filename]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(h.join("profiles/cursor/work/data/token.txt"))
+            .unwrap()
+            .trim(),
+        "chosen-from-the-caller-directory"
+    );
+    assert!(!h.join("profiles/cursor/work/lock").exists());
+}
+
+#[test]
 fn two_profiles_run_concurrently_and_purge_respects_locks() {
     let h = home("two");
     let apps = h.join("apps");

@@ -88,7 +88,12 @@ pub fn run_ladder(
             strategy.name,
             attempt.exit_code
         ));
+        let cleanup_blocked = attempt.cleanup_blocked();
         attempts.push(attempt);
+        if cleanup_blocked {
+            progress("stopping the strategy ladder: probe workspace cleanup was not verified");
+            break;
+        }
     }
     progress("candidate comparison:");
     for (index, attempt) in attempts.iter().enumerate() {
@@ -105,6 +110,7 @@ pub fn run_ladder(
         .iter()
         .find(|attempt| attempt.exit_code == 22)
         .or_else(|| attempts.iter().find(|attempt| attempt.exit_code == 23))
+        .or_else(|| attempts.iter().find(|attempt| attempt.cleanup_blocked()))
         .or_else(|| attempts.first())
         .and_then(|attempt| attempt.failure.clone());
     let failure = chosen_failure.unwrap_or_else(|| Failure::ProbeInconclusive {

@@ -58,10 +58,11 @@ fn os_name() -> &'static str {
 }
 
 fn expected_pass(id: &str) -> bool {
-    if matches!(id, "firefox" | "obsidian") {
+    if matches!(id, "firefox" | "obsidian" | "keepassxc") {
         return true;
     }
-    cfg!(target_os = "linux") && matches!(id, "keepassxc" | "telegram")
+    (id == "telegram" && cfg!(any(target_os = "linux", windows)))
+        || (id == "libreoffice" && cfg!(windows))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -448,13 +449,13 @@ fn ignored_host_path(path: &Path) -> bool {
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // Only OS-managed caches and registry hives. Third-party app paths
+        // remain part of the strict host-home delta.
         for marker in [
+            "/appdata/local/microsoft/vsapplicationinsights/",
             "/appdata/local/microsoft/windows/notifications/",
-            "/appdata/local/microsoft/windows/powershell/",
             "/appdata/local/microsoft/windows/webcache/",
-            "/appdata/local/microsoft/windows/caches/",
-            "/appdata/local/microsoft/windows/usrclass.dat",
-            "/appdata/local/microsoft/windows/explorer/",
+            "/appdata/local/microsoft/tokenbroker/cache/",
             "/appdata/locallow/microsoft/cryptneturlcache/",
             "/appdata/roaming/microsoft/spelling/",
         ] {
@@ -468,20 +469,58 @@ fn ignored_host_path(path: &Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        let text = path.to_string_lossy();
-        for component in text.split('/') {
-            if matches!(
-                component,
-                "Biome"
-                    | "Knowledge"
-                    | "Daemon Containers"
-                    | "Containers"
-                    | "Application Scripts"
-                    | "Assistant"
-                    | "Saved Application State"
-                    | "Group Containers"
-                    | "Metadata"
-            ) || component.starts_with("com.apple.")
+        let text = format!("{}/", path.to_string_lossy());
+        // Explicit OS-managed daemon stores and caches. Third-party app paths
+        // (for example Application Support/<App> or Preferences/<bundle>) stay
+        // part of the strict host-home delta.
+        for marker in [
+            "/Library/Accounts/",
+            "/Library/Application Support/AddressBook/",
+            "/Library/Application Support/CloudDocs/",
+            "/Library/Application Support/Knowledge/",
+            "/Library/Application Support/networkserviceproxy/",
+            "/Library/AppleMediaServices/",
+            "/Library/Assistant/",
+            "/Library/Biome/",
+            "/Library/Caches/CloudKit/",
+            "/Library/Calendars/",
+            "/Library/CallHistoryDB/",
+            "/Library/Contacts/",
+            "/Library/Daemon Containers/",
+            "/Library/DoNotDisturb/",
+            "/Library/DuetExpertCenter/",
+            "/Library/HomeKit/",
+            "/Library/IdentityServices/",
+            "/Library/IntelligencePlatform/",
+            "/Library/Keychains/",
+            "/Library/Logs/CrashReporter/",
+            "/Library/Logs/hca.log",
+            "/Library/Metadata/",
+            "/Library/PersonalizationPortrait/",
+            "/Library/Preferences/ContextStoreAgent.plist",
+            "/Library/Safari/",
+            "/Library/Shortcuts/",
+            "/Library/Suggestions/",
+            "/Library/Trial/",
+            "/Library/Weather/",
+            "/Movies/TV/",
+            "/Pictures/Photos Library.photoslibrary/",
+        ] {
+            if text.contains(marker) {
+                return true;
+            }
+        }
+        let parts: Vec<String> = path
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        for (index, part) in parts.iter().enumerate() {
+            if part.starts_with("com.apple.") {
+                return true;
+            }
+            if index > 0
+                && parts[index - 1] == "Group Containers"
+                && (part.contains("com.apple.") || part == "group.is.workflow.my.app")
             {
                 return true;
             }
@@ -562,6 +601,186 @@ fn snapshot_diff(before: &FsSnapshot, after: &FsSnapshot) -> Vec<String> {
     diffs
 }
 
+/// Keep the existing zero-mutation rule, but separate pre-launch/app/cleanup
+/// intervals so the report doesn't attribute an observer action to the next
+/// executable. Never ignore a path or discard changes between attempts.
+fn checkpoint_host_writes(
+    phase: &str,
+    baseline: &mut FsSnapshot,
+    excludes: &[PathBuf],
+    failures: &mut Vec<String>,
+) {
+    match host_snapshot(excludes) {
+        Ok(snapshot) => checkpoint_snapshot(phase, baseline, snapshot, failures),
+        Err(error) => failures.push(format!("{phase}: cannot snapshot host: {error}")),
+    }
+}
+
+fn checkpoint_snapshot(
+    phase: &str,
+    baseline: &mut FsSnapshot,
+    observed: FsSnapshot,
+    failures: &mut Vec<String>,
+) {
+    let diffs = snapshot_diff(baseline, &observed);
+    if !diffs.is_empty() {
+        failures.push(format!(
+            "{phase}: host HOME/APPDATA/USERPROFILE changed: {}",
+            diffs
+                .iter()
+                .take(12)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    *baseline = observed;
+}
+
+#[test]
+fn strict_host_checkpoints_keep_teardown_and_app_writes_separate_without_waivers() {
+    let mut baseline = FsSnapshot::new();
+    let mut failures = Vec::new();
+    let mut observed = FsSnapshot::from([("StartupProfileData-NonInteractive".into(), (0, 1, 1))]);
+    checkpoint_snapshot(
+        "observer baseline",
+        &mut baseline,
+        observed.clone(),
+        &mut failures,
+    );
+    checkpoint_snapshot(
+        "before Firefox",
+        &mut baseline,
+        observed.clone(),
+        &mut failures,
+    );
+    observed.insert("app-profile-state".into(), (0, 2, 2));
+    checkpoint_snapshot(
+        "Firefox running probe",
+        &mut baseline,
+        observed.clone(),
+        &mut failures,
+    );
+    observed.insert("ntuser.dat.LOG1".into(), (0, 3, 3));
+    checkpoint_snapshot(
+        "Firefox process observation and cleanup",
+        &mut baseline,
+        observed.clone(),
+        &mut failures,
+    );
+    checkpoint_snapshot("before Telegram", &mut baseline, observed, &mut failures);
+    assert_eq!(failures.len(), 3);
+    assert!(failures[0].starts_with("observer baseline:"));
+    assert!(failures[0].ends_with("added StartupProfileData-NonInteractive"));
+    assert!(failures[1].starts_with("Firefox running probe:"));
+    assert!(failures[1].ends_with("added app-profile-state"));
+    assert!(failures[2].starts_with("Firefox process observation and cleanup:"));
+    assert!(failures[2].ends_with("added ntuser.dat.LOG1"));
+}
+
+#[test]
+fn host_ignore_table_keeps_third_party_paths_strict() {
+    #[cfg(windows)]
+    {
+        for ignored in [
+            r"C:\Users\runneradmin\ntuser.dat.LOG1",
+            r"C:\Users\runneradmin\AppData\Local\Microsoft\Windows\WebCache\foo",
+            r"C:\Users\runneradmin\AppData\Local\Microsoft\VSApplicationInsights\vste\x.trn",
+            r"C:\Users\runneradmin\AppData\LocalLow\Microsoft\CryptnetUrlCache\Content\x",
+            r"C:\Users\runneradmin\AppData\Roaming\Microsoft\Spelling\en-US\x",
+        ] {
+            assert!(ignored_host_path(Path::new(ignored)), "{ignored}");
+        }
+        for strict in [
+            r"C:\Users\runneradmin\AppData\Local\Mozilla\Firefox\Background Tasks Profiles\x",
+            r"C:\Users\runneradmin\AppData\Roaming\Telegram Desktop\tdata",
+            r"C:\Users\runneradmin\AppData\Roaming\Mozilla\Firefox\Crash Reports\x",
+        ] {
+            assert!(!ignored_host_path(Path::new(strict)), "{strict}");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for ignored in [
+            "/Users/runner/Library/Metadata/CoreSpotlight/Priority/x",
+            "/Users/runner/Library/Daemon Containers/x/data",
+            "/Users/runner/Library/Group Containers/group.com.apple.shortcuts/x",
+            "/Users/runner/Library/Group Containers/group.is.workflow.my.app/x",
+            "/Users/runner/Library/Preferences/com.apple.finder.plist",
+            "/Users/runner/Library/Keychains/login.keychain-db",
+            "/Users/runner/Library/HomeKit/core-local.sqlite-wal",
+            "/Users/runner/Library/Shortcuts/ToolKit/Tools-active",
+            "/Users/runner/Library/Weather/weather-data.db-wal",
+            "/Users/runner/Library/Logs/hca.log",
+            "/Users/runner/Library/Biome/x",
+            "/Users/runner/Movies/TV/TV Library.tvlibrary/Library.tvdb",
+            "/Users/runner/Pictures/Photos Library.photoslibrary/resources/caches/x",
+        ] {
+            assert!(ignored_host_path(Path::new(ignored)), "{ignored}");
+        }
+        for strict in [
+            "/Users/runner/Library/Application Support/Telegram Desktop/tdata",
+            "/Users/runner/Library/Group Containers/group.com.tdesktop.shared/x",
+            "/Users/runner/Library/Preferences/com.tdesktop.Telegram.plist",
+            "/Users/runner/Library/Caches/obsidian-updater/x",
+            "/Users/runner/Library/Logs/Slack/app.log",
+        ] {
+            assert!(!ignored_host_path(Path::new(strict)), "{strict}");
+        }
+    }
+}
+
+// Intentional pre-existing Firefox roots, independent of the broader host
+// snapshot. A real app probe must not inherit these unrelated destinations.
+struct AmbientFirefoxRoots {
+    dir: PathBuf,
+    before: FsSnapshot,
+}
+
+impl AmbientFirefoxRoots {
+    fn configure(command: &mut Command, out_dir: &Path) -> std::io::Result<Self> {
+        // The Linux probe masks the runner home but keeps /tmp writable.
+        // Place the controls where the uncorrected app really can write.
+        let parent = if cfg!(target_os = "linux") {
+            Path::new("/tmp")
+        } else {
+            out_dir
+        };
+        let dir = parent.join(format!("separately-firefox-ambient-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let mut roots = Self {
+            dir,
+            before: BTreeMap::new(),
+        };
+        for (key, child) in [("MOZ_APP_DATA", "roaming"), ("MOZ_LOCAL_APP_DATA", "local")] {
+            let path = roots.dir.join(child);
+            fs::create_dir(&path)?;
+            fs::write(
+                path.join("existing-profile.txt"),
+                b"foreign Firefox fixture",
+            )?;
+            command.env(key, path);
+        }
+        walk_snapshot(&roots.dir, &[], &mut roots.before);
+        Ok(roots)
+    }
+
+    fn compare(&self) -> Vec<String> {
+        let mut after = BTreeMap::new();
+        walk_snapshot(&self.dir, &[], &mut after);
+        snapshot_diff(&self.before, &after)
+            .into_iter()
+            .map(|diff| diff.replace(self.dir.to_string_lossy().as_ref(), "<foreign-gecko>"))
+            .collect()
+    }
+}
+
+impl Drop for AmbientFirefoxRoots {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 struct ProcEntry {
     pid: u32,
     command: String,
@@ -622,43 +841,123 @@ fn process_list() -> Result<Vec<ProcEntry>, String> {
 
 #[cfg(windows)]
 fn process_list() -> Result<Vec<ProcEntry>, String> {
-    let script =
-        r#"Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.CommandLine)" }"#;
-    let profile_root = env::var_os("SEPARATELY_GAUNTLET_OUT")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".powershell-profile");
-    let _ = fs::create_dir_all(profile_root.join("AppData").join("Roaming"));
-    let _ = fs::create_dir_all(profile_root.join("AppData").join("Local"));
-    let _ = fs::create_dir_all(profile_root.join("Temp"));
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("USERPROFILE", &profile_root)
-        .env("HOME", &profile_root)
-        .env("APPDATA", profile_root.join("AppData").join("Roaming"))
-        .env("LOCALAPPDATA", profile_root.join("AppData").join("Local"))
-        .env("TEMP", profile_root.join("Temp"))
-        .env("TMP", profile_root.join("Temp"))
-        .output()
-        .map_err(|err| format!("cannot run powershell: {err}"))?;
-    if !output.status.success() {
-        return Err("powershell failed while listing processes".into());
+    use windows::core::{w, BSTR, HRESULT, PCWSTR, VARIANT};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+    };
+    use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
+    use windows::Win32::System::Wmi::{
+        IWbemClassObject, IWbemLocator, WbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+        WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_FALSE, WBEM_S_TIMEDOUT,
+    };
+
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            // Balance CoInitializeEx on this thread after dropping WMI objects.
+            unsafe { CoUninitialize() };
+        }
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut entries = Vec::new();
-    for line in text.lines() {
-        let Some((pid_text, command)) = line.split_once('|') else {
-            continue;
-        };
-        let Ok(pid) = pid_text.trim().parse::<u32>() else {
-            continue;
-        };
-        entries.push(ProcEntry {
-            pid,
-            command: command.trim().to_string(),
-        });
+
+    // Query the same local provider directly. Do not launch a PowerShell
+    // process inside the filesystem-observation window.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|e| format!("cannot initialize COM for local WMI: {e}"))?;
+        let _com = Com;
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("cannot create local WMI locator: {e}"))?;
+        let services = locator
+            .ConnectServer(
+                &BSTR::from(r"ROOT\CIMV2"),
+                &BSTR::new(),
+                &BSTR::new(),
+                &BSTR::new(),
+                WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
+                &BSTR::new(),
+                None,
+            )
+            .map_err(|e| format!("cannot connect to local WMI: {e}"))?;
+        CoSetProxyBlanket(
+            &services,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )
+        .map_err(|e| format!("cannot authenticate local WMI query: {e}"))?;
+        let enumerator = services
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT ProcessId, CommandLine FROM Win32_Process"),
+                WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY,
+                None,
+            )
+            .map_err(|e| format!("cannot query local Win32_Process: {e}"))?;
+        let mut entries = Vec::new();
+        let started = Instant::now();
+        loop {
+            if started.elapsed() >= Duration::from_secs(10) {
+                return Err("local Win32_Process enumeration timed out".into());
+            }
+            let mut batch: [Option<IWbemClassObject>; 32] = std::array::from_fn(|_| None);
+            let mut returned = 0;
+            let status = enumerator.Next(1000, &mut batch, &mut returned);
+            status
+                .ok()
+                .map_err(|e| format!("cannot read local Win32_Process rows: {e}"))?;
+            for row in batch.into_iter().take(returned as usize) {
+                let row = row.ok_or("local WMI returned an empty process row")?;
+                let mut pid = VARIANT::default();
+                row.Get(w!("ProcessId"), 0, &mut pid, None, None)
+                    .map_err(|e| format!("cannot read local WMI process ID: {e}"))?;
+                let pid = u32::try_from(&pid)
+                    .map_err(|e| format!("invalid local WMI process ID: {e}"))?;
+                let mut command = VARIANT::default();
+                row.Get(w!("CommandLine"), 0, &mut command, None, None)
+                    .map_err(|e| format!("cannot read local WMI command field: {e}"))?;
+                // Protected/vanished processes can return a null command line,
+                // as they did through Get-CimInstance. No raw command lines
+                // are returned from the observer's self-check.
+                let command = BSTR::try_from(&command)
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                entries.push(ProcEntry { pid, command });
+            }
+            match status {
+                s if s == HRESULT(WBEM_S_FALSE.0) => break,
+                s if s == HRESULT(WBEM_S_TIMEDOUT.0) => continue,
+                HRESULT(0) => {
+                    if returned == 0 {
+                        return Err("local WMI returned no rows without an end marker".into());
+                    }
+                }
+                _ => return Err(format!("unexpected local WMI enumeration status: {status}")),
+            }
+        }
+        if entries.is_empty() {
+            return Err("local WMI returned an empty process snapshot".into());
+        }
+        Ok(entries)
     }
-    Ok(entries)
+}
+
+#[cfg(windows)]
+#[test]
+fn process_observer_reports_current_pid_and_command_line() {
+    let entries = process_list().expect("query local Win32_Process without PowerShell");
+    let current = entries
+        .iter()
+        .find(|entry| entry.pid == std::process::id())
+        .expect("snapshot must contain the caller");
+    let this = env::current_exe().unwrap();
+    let expected = this.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert!(current.command.to_lowercase().contains(&expected));
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -889,18 +1188,24 @@ fn adversarial_probe_gauntlet() {
         .filter(|value| !value.is_empty())
         .collect();
 
+    let mut host_before = match host_snapshot(&excludes) {
+        Ok(snapshot) => snapshot,
+        Err(error) => panic!("cannot snapshot host directories: {error}"),
+    };
     let baseline_processes = match process_list() {
         Ok(processes) => processes,
         Err(error) => panic!("cannot snapshot baseline processes: {error}"),
     };
     let baseline_proxy = proxy_pids(&baseline_processes);
-    let mut host_before = match host_snapshot(&excludes) {
-        Ok(snapshot) => snapshot,
-        Err(error) => panic!("cannot snapshot host directories: {error}"),
-    };
-
     let mut rows: Vec<SummaryRow> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
+    checkpoint_host_writes(
+        "process observer baseline",
+        &mut host_before,
+        &excludes,
+        &mut failures,
+    );
+
     for spec in APPS {
         let os = os.to_string();
         let version = env::var(spec.env_version).unwrap_or_else(|_| "unknown".into());
@@ -973,6 +1278,20 @@ fn adversarial_probe_gauntlet() {
             ])
             .env("SEPARATELY_RECIPES_DIR", &recipes_dir)
             .env("SEPARATELY_GAUNTLET_API_KEY", &secret);
+        let ambient_firefox_roots = if spec.id == "firefox" {
+            Some(
+                AmbientFirefoxRoots::configure(&mut command, &out_dir)
+                    .expect("prepare disposable pre-existing Firefox roots"),
+            )
+        } else {
+            None
+        };
+        checkpoint_host_writes(
+            &format!("before {} on {os} (between probes)", spec.name),
+            &mut host_before,
+            &excludes,
+            &mut failures,
+        );
         let started = Instant::now();
         let output = match command.output() {
             Ok(output) => output,
@@ -994,30 +1313,12 @@ fn adversarial_probe_gauntlet() {
         };
         let duration = started.elapsed().as_secs_f64();
 
-        let host_after = match host_snapshot(&excludes) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                failures.push(format!(
-                    "{} on {os}: cannot snapshot host after probe: {error}",
-                    spec.name
-                ));
-                host_before.clone()
-            }
-        };
-        let host_diffs = snapshot_diff(&host_before, &host_after);
-        if !host_diffs.is_empty() {
-            failures.push(format!(
-                "{} on {os}: host HOME/APPDATA/USERPROFILE changed: {}",
-                spec.name,
-                host_diffs
-                    .iter()
-                    .take(12)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
-            host_before = host_after;
-        }
+        checkpoint_host_writes(
+            &format!("{} on {os} (running probe)", spec.name),
+            &mut host_before,
+            &excludes,
+            &mut failures,
+        );
 
         let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -1052,6 +1353,23 @@ fn adversarial_probe_gauntlet() {
             }
             Ok(_) => {}
             Err(error) => app_failures.push(format!("cannot verify process teardown: {error}")),
+        }
+
+        checkpoint_host_writes(
+            &format!("{} on {os} (process observation and cleanup)", spec.name),
+            &mut host_before,
+            &excludes,
+            &mut failures,
+        );
+
+        if let Some(roots) = ambient_firefox_roots {
+            let diffs = roots.compare();
+            if !diffs.is_empty() {
+                app_failures.push(format!(
+                    "Firefox modified pre-existing Gecko app-data roots: {}",
+                    diffs.join("; ")
+                ));
+            }
         }
 
         let events = match validate_progress(&stderr_text, code) {
@@ -1106,6 +1424,24 @@ fn adversarial_probe_gauntlet() {
                 .as_ref()
                 .map(winning_strategy)
                 .unwrap_or_else(|| "unknown".into());
+            if spec.id == "telegram"
+                && !matches!(
+                    detail.as_str(),
+                    "telegram_workdir" | "telegram_workdir_plus_env_isolation"
+                )
+            {
+                app_failures.push("Telegram did not verify a native per-profile workdir".into());
+            }
+            if spec.id == "keepassxc" && detail != "keepassxc_profile_configs_plus_env" {
+                app_failures.push("KeePassXC did not verify both native settings paths".into());
+            }
+            if spec.id == "libreoffice"
+                && cfg!(windows)
+                && detail != "libreoffice_profile_url_plus_env"
+            {
+                app_failures
+                    .push("LibreOffice did not verify the native profile URL strategy".into());
+            }
             if let Some(report) = report.as_ref() {
                 let leaks = json_string_array(report, "leaked_paths");
                 if !leaks.is_empty() {
@@ -1146,6 +1482,30 @@ fn adversarial_probe_gauntlet() {
                                     "emitted recipe tier is {:?}, expected untested",
                                     recipe.verification.tier
                                 ));
+                            }
+                            if spec.id == "keepassxc"
+                                && recipe.args
+                                    != [
+                                        "--config",
+                                        "{profile_dir}/keepassxc.ini",
+                                        "--localconfig",
+                                        "{profile_dir}/keepassxc-local.ini",
+                                    ]
+                            {
+                                app_failures.push(
+                                    "KeePassXC recipe did not retain both private settings paths"
+                                        .into(),
+                                );
+                            }
+                            if spec.id == "libreoffice"
+                                && cfg!(windows)
+                                && recipe.env.get("USERPROFILE").map(String::as_str)
+                                    != Some("{profile_dir}")
+                            {
+                                app_failures.push(
+                                    "LibreOffice recipe did not retain the private Windows home"
+                                        .into(),
+                                );
                             }
                             if !recipe.shareable_paths.is_empty() {
                                 app_failures

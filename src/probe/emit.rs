@@ -1,6 +1,5 @@
 use super::{CandidateStrategy, ProbeFingerprint};
 use crate::{invalid, os_key, parse_recipe, Failure};
-use std::fs;
 use std::path::Path;
 
 pub fn derive_recipe_id(binary: &Path) -> String {
@@ -56,6 +55,17 @@ fn sanitize_caveat(text: &str) -> String {
     single_line(text).replace(',', ";").trim().to_string()
 }
 
+pub fn validate_recipe_id(id: &str) -> Result<(), Failure> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(invalid("id", 0, format!("'{id}' must be a lowercase slug")));
+    }
+    Ok(())
+}
+
 /// Renders a deterministic schema-v1 draft recipe for a verified strategy.
 /// Always validates through `parse_recipe` before returning.
 pub fn render_recipe(
@@ -73,13 +83,7 @@ pub fn render_recipe_verified(
     window_stamp: bool,
     extra_caveats: &[String],
 ) -> Result<String, Failure> {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    {
-        return Err(invalid("id", 0, format!("'{id}' must be a lowercase slug")));
-    }
+    validate_recipe_id(id)?;
     let mut out = String::new();
     out.push_str("schema: 1\n");
     out.push_str(&format!("id: {id}\n"));
@@ -139,29 +143,7 @@ pub fn render_recipe_verified(
     Ok(out)
 }
 
-/// Writes a recipe through a same-directory temp file and rename.
+/// Publishes a complete new recipe without replacing an existing file.
 pub fn write_recipe_atomic(path: &Path, yaml: &str) -> Result<(), Failure> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "recipe dir".into(),
-            source: e.to_string(),
-        })?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "recipe.yaml".into());
-    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
-    fs::write(&tmp, yaml).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "recipe write".into(),
-        source: e.to_string(),
-    })?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(Failure::PartialSetupRolledBack {
-            step: "recipe write".into(),
-            source: e.to_string(),
-        });
-    }
-    Ok(())
+    super::output::publish_new(path, yaml.as_bytes())
 }

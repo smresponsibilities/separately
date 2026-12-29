@@ -82,7 +82,8 @@ fn ladder_falls_back_to_tier_two_and_writes_a_local_recipe() {
             "--report",
         ])
         .arg(&report)
-        .env("CANARY_IGNORE_USER_DATA_DIR", "1");
+        .env("CANARY_IGNORE_USER_DATA_DIR", "1")
+        .env("CANARY_REQUIRE_READY_TEMP", "1");
     let probe = probe_cmd.output().unwrap();
     assert_ok(&probe, "probe ladder");
     let stderr = String::from_utf8_lossy(&probe.stderr);

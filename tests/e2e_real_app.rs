@@ -248,26 +248,54 @@ fn create_profiles(base: &Path, xdg: &Path, apps: &Path) {
     }
 }
 
-fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
+#[cfg(windows)]
+fn registered_windows_id(base: &Path, profile: &str) -> String {
+    let id = fs::read_to_string(
+        base.join("profiles/vscode")
+            .join(profile)
+            .join("windows-aumid.txt"),
+    )
+    .unwrap();
+    assert!(id.starts_with("Separately.StoreV1.vscode."), "{id}");
+    id
+}
+
+fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) -> PathBuf {
     let _ = (base, xdg, apps);
     #[cfg(target_os = "linux")]
     {
-        let launcher = xdg
-            .join("applications")
-            .join(format!("separately-vscode-{profile}.desktop"));
+        let launcher = PathBuf::from(
+            fs::read_to_string(
+                base.join("profiles/vscode")
+                    .join(profile)
+                    .join("linux-menu.path"),
+            )
+            .expect("read registered launcher"),
+        );
+        assert!(
+            launcher.parent() == Some(xdg.join("applications").canonicalize().unwrap().as_path())
+        );
         let content = fs::read_to_string(&launcher).expect("read profile desktop entry");
         assert!(
             content.contains(&format!("StartupWMClass=separately-vscode-{profile}")),
             "missing per-profile Linux window identity in {}: {content}",
             launcher.display()
         );
+        launcher
     }
     #[cfg(target_os = "macos")]
     {
-        let launcher = apps
-            .join(format!("VS Code ({profile}).app"))
-            .join("Contents/Info.plist");
-        let content = fs::read_to_string(&launcher).expect("read profile app bundle metadata");
+        let launcher = PathBuf::from(
+            fs::read_to_string(
+                base.join("profiles/vscode")
+                    .join(profile)
+                    .join("macos-wrapper.path"),
+            )
+            .expect("read registered wrapper"),
+        );
+        assert!(launcher.parent() == Some(apps.canonicalize().unwrap().as_path()));
+        let content = fs::read_to_string(launcher.join("Contents/Info.plist"))
+            .expect("read profile app bundle metadata");
         assert!(
             content.contains(&format!(
                 "com.smresponsibilities.separately.vscode.{profile}"
@@ -275,6 +303,7 @@ fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
             "missing per-profile macOS bundle identity in {}: {content}",
             launcher.display()
         );
+        launcher
     }
     #[cfg(windows)]
     {
@@ -283,7 +312,10 @@ fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
             .join(profile)
             .join(format!("vscode-{profile}.lnk"));
         assert!(launcher.is_file(), "missing {}", launcher.display());
-        let key = format!(r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}");
+        let key = format!(
+            r"HKCU\Software\Classes\AppUserModelId\{}",
+            registered_windows_id(base, profile)
+        );
         let output = Command::new("reg.exe")
             .args(["query", key.as_str(), "/v", "DisplayName"])
             .output()
@@ -298,26 +330,22 @@ fn assert_native_launcher(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
             "wrong Windows display identity: {}",
             String::from_utf8_lossy(&output.stdout)
         );
+        launcher
     }
 }
 
-fn assert_native_launcher_removed(base: &Path, xdg: &Path, apps: &Path, profile: &str) {
-    let _ = (base, xdg, apps);
-    #[cfg(target_os = "linux")]
+fn assert_native_launcher_removed(launcher: &Path, profile: &str, _windows_id: Option<&str>) {
     assert!(
-        !xdg.join("applications")
-            .join(format!("separately-vscode-{profile}.desktop"))
-            .exists(),
-        "Linux launcher survived purge for {profile}"
-    );
-    #[cfg(target_os = "macos")]
-    assert!(
-        !apps.join(format!("VS Code ({profile}).app")).exists(),
-        "macOS app bundle survived purge for {profile}"
+        !launcher.exists(),
+        "native launcher survived purge for {profile}: {}",
+        launcher.display()
     );
     #[cfg(windows)]
     {
-        let key = format!(r"HKCU\Software\Classes\AppUserModelId\Separately.vscode.{profile}");
+        let key = format!(
+            r"HKCU\Software\Classes\AppUserModelId\{}",
+            _windows_id.expect("snapshotted Windows AppID")
+        );
         let output = Command::new("reg.exe")
             .args(["query", key.as_str()])
             .output()
@@ -325,14 +353,6 @@ fn assert_native_launcher_removed(base: &Path, xdg: &Path, apps: &Path, profile:
         assert!(
             !output.status.success(),
             "Windows AppUserModelId survived purge for {profile}"
-        );
-        assert!(
-            !base
-                .join("profiles/vscode")
-                .join(profile)
-                .join(format!("vscode-{profile}.lnk"))
-                .exists(),
-            "Windows shortcut survived purge for {profile}"
         );
     }
 }
@@ -573,9 +593,13 @@ fn spawn_vscode(
     #[cfg(target_os = "macos")]
     {
         if options.via_generated_wrapper {
-            let launcher = apps
-                .join(format!("VS Code ({profile}).app"))
-                .join("Contents/MacOS/launcher");
+            let registered = fs::read_to_string(
+                base.join("profiles/vscode")
+                    .join(profile)
+                    .join("macos-wrapper.path"),
+            )
+            .expect("read exact registered macOS launch path");
+            let launcher = PathBuf::from(registered).join("Contents/MacOS/launcher");
             command = Command::new(launcher);
             configure_environment(&mut command, base, xdg, apps);
         } else {
@@ -1328,11 +1352,11 @@ fn visible_aumid_windows() -> Vec<(isize, String)> {
 }
 
 #[cfg(windows)]
-fn wait_for_distinct_aumid_windows() {
+fn wait_for_distinct_aumid_windows(base: &Path) {
     let _com = ComApartment::new();
     let ids = [
-        format!("Separately.vscode.{ALPHA}"),
-        format!("Separately.vscode.{BETA}"),
+        registered_windows_id(base, ALPHA),
+        registered_windows_id(base, BETA),
     ];
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut seen: Vec<String> = vec![];
@@ -1368,13 +1392,13 @@ fn official_vscode_probe_verify_passes_without_leaks() {
         "VS Code executable does not exist: {}",
         installed_binary.display()
     );
+    let base = TempTree::new();
     let report_path = std::env::var_os("SEPARATELY_E2E_PROBE_REPORT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("probe-vscode.json"));
+        .unwrap_or_else(|| base.path().join("probe-vscode-e2e-replay.json"));
     if let Some(parent) = report_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).expect("create probe report directory");
     }
-    let base = TempTree::new();
     let xdg = base.path().join("xdg");
     let apps = base.path().join("apps");
     fs::create_dir_all(&xdg).expect("create XDG data directory");
@@ -1457,10 +1481,11 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     }
 
     create_profiles(base.path(), &xdg, &apps);
-    for profile in [ALPHA, BETA] {
+    let launchers = [ALPHA, BETA].map(|profile| {
         seed_profile_state(base.path(), profile);
-        assert_native_launcher(base.path(), &xdg, &apps, profile);
-    }
+        assert_native_launcher(base.path(), &xdg, &apps, profile)
+    });
+    assert_ne!(launchers[0], launchers[1]);
 
     let shared_settings = base.path().join("shared/vscode/User/settings.json");
     fs::create_dir_all(shared_settings.parent().unwrap())
@@ -1565,7 +1590,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
 
     #[cfg(windows)]
     {
-        wait_for_distinct_aumid_windows();
+        wait_for_distinct_aumid_windows(base.path());
         receipt.window_evidence[0] = Some("distinct-aumid-windows");
     }
     #[cfg(target_os = "linux")]
@@ -1641,7 +1666,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     );
     #[cfg(windows)]
     {
-        wait_for_distinct_aumid_windows();
+        wait_for_distinct_aumid_windows(base.path());
         receipt.window_evidence[1] = Some("distinct-aumid-windows");
     }
     #[cfg(target_os = "linux")]
@@ -1685,7 +1710,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
     checked(diverged, "diff copied VS Code settings");
     assert!(diverged_text.contains("diverged"), "{diverged_text}");
 
-    for profile in [ALPHA, BETA] {
+    for (profile, launcher) in [ALPHA, BETA].into_iter().zip(launchers) {
         #[cfg(windows)]
         {
             // taskkill reports termination before every file handle is
@@ -1701,6 +1726,10 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
                 "beta_delete_sharing_ready"
             });
         }
+        #[cfg(windows)]
+        let windows_id = Some(registered_windows_id(base.path(), profile));
+        #[cfg(not(windows))]
+        let windows_id: Option<String> = None;
         let removed = base_command(base.path(), &xdg, &apps)
             .args(["remove", "vscode", profile, "--purge"])
             .output()
@@ -1710,7 +1739,7 @@ fn official_vscode_launches_two_isolated_persistent_profiles() {
             !base.path().join("profiles/vscode").join(profile).exists(),
             "profile data survived purge for {profile}"
         );
-        assert_native_launcher_removed(base.path(), &xdg, &apps, profile);
+        assert_native_launcher_removed(&launcher, profile, windows_id.as_deref());
     }
     assert_eq!(
         fs::read_to_string(&shared_settings).unwrap(),

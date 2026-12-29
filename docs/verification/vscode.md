@@ -92,6 +92,15 @@ still required before any `physical_verified` promotion.
   [159371250835](https://github.com/smresponsibilities/separately/actions/runs/51562858416/job/159371250835),
   artifact `vscode-desktop-receipt-macOS`
 
+### User-local bundle discovery
+
+For a per-user install, the bundled recipe searches
+`~/Applications/Visual Studio Code.app/Contents/MacOS/` for `Code` (newer)
+or `Electron` (older). The recipe's display label is “VS Code”, not the
+[bundle's actual filename](https://code.visualstudio.com/docs/setup/mac).
+A declared system installation still takes precedence. Finding the executable
+is not evidence of successful native launch or Dock grouping.
+
 ## Not verified by CI
 
 Taskbar and dock pinning on physical hardware, real account sign-in, and survival

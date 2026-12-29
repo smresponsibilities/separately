@@ -3,13 +3,25 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+
+mod config_link;
+mod config_unlink;
+mod store_lock;
+use store_lock::{ExclusiveLease, StoreLock};
 
 mod badge;
+mod catalog;
 mod docs;
+mod drift;
 mod platform;
 mod probe;
+mod profile_create;
+mod profile_purge;
+mod profile_template;
+mod proxy;
 mod recipes;
+mod runtime_marker;
+mod secret_scan;
 mod tray;
 mod vscode;
 
@@ -17,11 +29,11 @@ pub use badge::{badge_colour, badge_rgba, badged_icns, badged_ico, badged_png, D
 pub use docs::{docs_gen, generated_docs, html_escape};
 pub use platform::{preflight_sandbox, Job, WindowWatch};
 pub use probe::{
-    derive_recipe_id, doctor_probe_env, probe_path, probe_preflight, render_recipe,
-    render_recipe_verified, render_report, run_ladder, verify_candidate, write_recipe_atomic,
-    write_report_atomic, CandidateStrategy, Confidence, Framework, LadderResult, LeakEntry,
-    ProbeFingerprint, ProgressStream, ReportData, VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS,
-    STABILIZATION_MILLIS,
+    check_probe_outputs, derive_recipe_id, doctor_probe_env, probe_path, probe_preflight,
+    render_recipe, render_recipe_verified, render_report, run_ladder, validate_recipe_id,
+    verify_candidate, write_recipe_atomic, write_report_atomic, CandidateStrategy, Confidence,
+    Framework, LadderResult, LeakEntry, ProbeFingerprint, ProgressStream, ReportData,
+    VerifyAttempt, DEFAULT_PROBE_TIMEOUT_SECS, STABILIZATION_MILLIS,
 };
 pub use recipes::{local_recipes_dir, recipe_listings, RecipeListing};
 pub use tray::{
@@ -61,6 +73,9 @@ pub enum Failure {
         path: PathBuf,
         why: String,
     },
+    RetainedProfile {
+        path: PathBuf,
+    },
     ProbeLeakDetected {
         leaked_paths: Vec<String>,
     },
@@ -78,6 +93,13 @@ pub enum Failure {
         step: String,
         source: String,
     },
+    LauncherUnverified {
+        path: PathBuf,
+    },
+    LauncherRefreshPending {
+        path: PathBuf,
+        why: String,
+    },
 }
 
 impl Failure {
@@ -88,12 +110,14 @@ impl Failure {
             Failure::InvalidInput { .. } => 12,
             Failure::StoreCorrupt { .. } => 13,
             Failure::AppUnsupported { .. } => 20,
-            Failure::IsolationBreachRisk { .. } => 21,
+            Failure::IsolationBreachRisk { .. } | Failure::RetainedProfile { .. } => 21,
             Failure::ProbeLeakDetected { .. } => 22,
             Failure::ProbeSingleInstanceCollapse { .. } => 23,
             Failure::ProbeInconclusive { .. } => 24,
             Failure::ProfileLocked { .. } => 30,
             Failure::PartialSetupRolledBack { .. } => 31,
+            Failure::LauncherUnverified { .. } => 32,
+            Failure::LauncherRefreshPending { .. } => 33,
         }
     }
 
@@ -105,11 +129,14 @@ impl Failure {
             Failure::StoreCorrupt { .. } => "STORE_CORRUPT",
             Failure::AppUnsupported { .. } => "APP_UNSUPPORTED",
             Failure::IsolationBreachRisk { .. } => "ISOLATION_BREACH_RISK",
+            Failure::RetainedProfile { .. } => "RETAINED_PROFILE",
             Failure::ProbeLeakDetected { .. } => "PROBE_LEAK_DETECTED",
             Failure::ProbeSingleInstanceCollapse { .. } => "PROBE_SINGLE_INSTANCE_COLLAPSE",
             Failure::ProbeInconclusive { .. } => "PROBE_INCONCLUSIVE",
             Failure::ProfileLocked { .. } => "PROFILE_LOCKED",
             Failure::PartialSetupRolledBack { .. } => "PARTIAL_SETUP_ROLLED_BACK",
+            Failure::LauncherUnverified { .. } => "LAUNCHER_UNVERIFIED",
+            Failure::LauncherRefreshPending { .. } => "LAUNCHER_REFRESH_PENDING",
         }
     }
 
@@ -136,6 +163,9 @@ impl Failure {
             Failure::IsolationBreachRisk { .. } => {
                 "keep the path inside the managed profiles root; use remove without --purge to drop the entry".into()
             }
+            Failure::RetainedProfile { .. } => {
+                "choose a new name, or move the retained profile folder aside before re-adding".into()
+            }
             Failure::ProbeLeakDetected { .. } => {
                 "add a flag or env override that moves the leaked paths inside {profile_dir}, then probe --verify again".into()
             }
@@ -151,6 +181,10 @@ impl Failure {
             Failure::PartialSetupRolledBack { .. } => {
                 "re-run the command; nothing from the failed attempt was kept".into()
             }
+            Failure::LauncherUnverified { .. } =>
+                "use separately run <app> <profile> in the intended store; do not recreate the profile to repair the shortcut".into(),
+            Failure::LauncherRefreshPending { .. } =>
+                "re-run wrapper-refresh from the intended executable and store to finalize the menu".into(),
         }
     }
 }
@@ -193,6 +227,11 @@ impl fmt::Display for Failure {
             }
             Failure::AppUnsupported { app, reason } => write!(f, "{app} is unsupported: {reason}"),
             Failure::IsolationBreachRisk { path, why } => write!(f, "{}: {why}", path.display()),
+            Failure::RetainedProfile { path } => write!(
+                f,
+                "{} already exists without a registration; nothing was changed",
+                path.display()
+            ),
             Failure::ProbeLeakDetected { leaked_paths } => {
                 write!(
                     f,
@@ -214,6 +253,16 @@ impl fmt::Display for Failure {
             Failure::PartialSetupRolledBack { step, source } => {
                 write!(f, "{step} failed and was rolled back: {source}")
             }
+            Failure::LauncherUnverified { path } => write!(
+                f,
+                "{}: cannot verify the existing menu and its receipt; left unchanged",
+                path.display()
+            ),
+            Failure::LauncherRefreshPending { path, why } => write!(
+                f,
+                "{}: menu installed, ownership update pending ({why})",
+                path.display()
+            ),
         }
     }
 }
@@ -1069,45 +1118,9 @@ fn store_path(base: &Path) -> PathBuf {
     base.join("profiles.json")
 }
 
-fn backup_path(base: &Path) -> PathBuf {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mut candidate = base.join(format!("profiles.json.corrupt.{secs}.bak"));
-    let mut n = 1;
-    while candidate.exists() {
-        candidate = base.join(format!("profiles.json.corrupt.{secs}.{n}.bak"));
-        n += 1;
-    }
-    candidate
-}
-
-fn corrupt(base: &Path, why: &str) -> Failure {
-    let path = store_path(base);
-    let backup = backup_path(base);
-    let _ = fs::rename(&path, &backup);
-    Failure::StoreCorrupt {
-        path,
-        backup,
-        why: why.to_string(),
-    }
-}
-
-/// Loads profiles.json. A corrupt store is moved aside to
-/// profiles.json.corrupt.<epoch>.bak and reported; it is never overwritten.
+/// Reads profile entries and recovers proven corrupt files under the writer lease.
 pub fn load_store(base: &Path) -> Result<BTreeMap<(String, String), Entry>, Failure> {
-    let path = store_path(base);
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(corrupt(base, &e.to_string())),
-    };
-    let value = match parse_json_text(&text) {
-        Ok(v) => v,
-        Err(why) => return Err(corrupt(base, &why)),
-    };
-    store_from_json(value).map_err(|why| corrupt(base, &why))
+    catalog::load(base)
 }
 
 /// Atomically writes profiles.json: a temp file in the same directory, then
@@ -1117,12 +1130,20 @@ pub fn save_store(base: &Path, entries: &BTreeMap<(String, String), Entry>) -> R
         step: "store".into(),
         source: e.to_string(),
     })?;
-    let tmp = base.join(format!("profiles.json.tmp-{}", std::process::id()));
-    fs::write(&tmp, store_json(entries)).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "store".into(),
-        source: e.to_string(),
-    })?;
-    if let Err(e) = fs::rename(&tmp, store_path(base)) {
+    let path = store_path(base);
+    catalog::verify_regular_or_missing(&path)?;
+    let tmp =
+        store_lock::stage_file(base, "profiles", store_json(entries).as_bytes()).map_err(|e| {
+            Failure::PartialSetupRolledBack {
+                step: "store".into(),
+                source: e.to_string(),
+            }
+        })?;
+    if let Err(failure) = catalog::verify_regular_or_missing(&path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(failure);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(Failure::PartialSetupRolledBack {
             step: "store".into(),
@@ -1159,7 +1180,7 @@ pub fn profile_dir(base: &Path, app: &str, profile: &str) -> PathBuf {
     base.join("profiles").join(app).join(profile)
 }
 
-/// Where the filtered session bus proxy listens for this profile.
+/// Legacy profile socket path; live launches use a private runtime path.
 pub fn dbus_proxy_socket(base: &Path, app: &str, profile: &str) -> PathBuf {
     profile_dir(base, app, profile)
         .join("data")
@@ -1171,15 +1192,20 @@ fn parse_pids(text: &str) -> Vec<u32> {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        Path::new(&format!("/proc/{pid}")).exists()
-    } else if cfg!(target_os = "windows") {
+    #[cfg(target_os = "linux")]
+    {
+        platform::pid_is_alive(pid)
+    }
+    #[cfg(target_os = "windows")]
+    {
         Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
-    } else {
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
             .status()
@@ -1191,7 +1217,11 @@ fn pid_alive(pid: u32) -> bool {
 /// An OS-owned lock protects launch and removal, even before a launcher has
 /// published its PID. Keep the file outside the profile directory so purge
 /// cannot detach the locked inode from the next launcher.
-fn profile_lifecycle_lock(base: &Path, app: &str, profile: &str) -> Result<fs::File, Failure> {
+fn profile_lifecycle_lock(
+    base: &Path,
+    app: &str,
+    profile: &str,
+) -> Result<ExclusiveLease, Failure> {
     slug_profile(app)?;
     slug_profile(profile)?;
     let parent = base.join("lifecycle-locks").join(app);
@@ -1209,7 +1239,17 @@ fn profile_lifecycle_lock(base: &Path, app: &str, profile: &str) -> Result<fs::F
         .open(parent.join(profile))
         .map_err(lock_error)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            let lease = ExclusiveLease::from_locked(file);
+            #[cfg(target_os = "linux")]
+            if platform::desktop_worker_running(base, app, profile)? {
+                return Err(Failure::ProfileLocked {
+                    profile: profile_path,
+                    pids: locked_pids(base, app, profile),
+                });
+            }
+            Ok(lease)
+        }
         Err(fs::TryLockError::WouldBlock) => Err(Failure::ProfileLocked {
             profile: profile_path,
             pids: locked_pids(base, app, profile),
@@ -1220,10 +1260,8 @@ fn profile_lifecycle_lock(base: &Path, app: &str, profile: &str) -> Result<fs::F
 
 /// Owns the profile until the app (including its tracked process tree) stops.
 pub struct ProfileRun {
-    base: PathBuf,
-    app: String,
-    profile: String,
-    _lock: fs::File,
+    marker: runtime_marker::OwnedMarker,
+    _lock: ExclusiveLease,
 }
 
 impl ProfileRun {
@@ -1232,19 +1270,13 @@ impl ProfileRun {
         if !load_store(base)?.contains_key(&(app.to_string(), profile.to_string())) {
             return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
         }
-        // Also honor a PID marker left by a running launcher from an older release.
-        let pids = locked_pids(base, app, profile);
-        if !pids.is_empty() {
-            return Err(Failure::ProfileLocked {
-                profile: profile_dir(base, app, profile),
-                pids,
-            });
-        }
-        lock_profile(base, app, profile, std::process::id())?;
+        let dir = profile_dir(base, app, profile);
+        // A recorded catalog entry is not permission to launch through a
+        // redirected profile data path or recreate data that has gone missing.
+        config_link::verify_data_directory(base, &dir.join("data"))?;
+        let marker = runtime_marker::OwnedMarker::publish(base, &dir, std::process::id())?;
         Ok(Self {
-            base: base.to_path_buf(),
-            app: app.to_string(),
-            profile: profile.to_string(),
+            marker,
             _lock: lock,
         })
     }
@@ -1252,107 +1284,45 @@ impl ProfileRun {
 
 impl Drop for ProfileRun {
     fn drop(&mut self) {
-        // Drop still holds the OS lock. No other new launcher can publish here.
-        let _ = unlock_profile(&self.base, &self.app, &self.profile);
+        // The marker is removed only if it is still ours, before the native
+        // lifecycle lease releases. A foreign replacement must survive.
+        let _ = self.marker.release();
     }
 }
 
-/// Records that `pid` is using the profile, so purge refuses while it runs.
+/// Records an explicit lock for compatibility with existing library callers.
 pub fn lock_profile(base: &Path, app: &str, profile: &str, pid: u32) -> Result<(), Failure> {
-    let dir = profile_dir(base, app, profile);
-    fs::create_dir_all(&dir).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "lock".into(),
-        source: e.to_string(),
-    })?;
-    fs::write(dir.join("lock"), format!("{pid}\n")).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "lock".into(),
-        source: e.to_string(),
-    })
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    runtime_marker::OwnedMarker::publish(base, &profile_dir(base, app, profile), pid).map(|_| ())
 }
 
 pub fn unlock_profile(base: &Path, app: &str, profile: &str) -> Result<(), Failure> {
-    let path = profile_dir(base, app, profile).join("lock");
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Failure::PartialSetupRolledBack {
-            step: "unlock".into(),
-            source: e.to_string(),
-        }),
-    }
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    runtime_marker::remove_for_pid(base, &profile_dir(base, app, profile), std::process::id())
 }
 
 /// PIDs in the profile lockfile that are still alive, sorted.
 pub fn locked_pids(base: &Path, app: &str, profile: &str) -> Vec<u32> {
-    let path = profile_dir(base, app, profile).join("lock");
-    let mut pids: Vec<u32> = fs::read_to_string(path)
-        .map(|t| parse_pids(&t))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| pid_alive(*p))
-        .collect();
-    pids.sort_unstable();
-    pids.dedup();
-    pids
-}
-
-struct StoreLock {
-    path: PathBuf,
-}
-
-impl StoreLock {
-    fn acquire(base: &Path) -> Result<StoreLock, Failure> {
-        fs::create_dir_all(base).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "store".into(),
-            source: e.to_string(),
-        })?;
-        let path = base.join("store.lock");
-        let pid = std::process::id();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            // The lock is only ever taken with create_new, including when a
-            // stale lock was just removed, so exactly one process wins.
-            let opened = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path);
-            match opened {
-                Ok(mut f) => {
-                    use std::io::Write;
-                    let _ = writeln!(f, "{pid}");
-                    return Ok(StoreLock { path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let held = fs::read_to_string(&path)
-                        .map(|t| parse_pids(&t))
-                        .unwrap_or_default();
-                    if held.is_empty() || !held.iter().any(|p| *p != pid && pid_alive(*p)) {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(Failure::ProfileLocked {
-                            profile: path,
-                            pids: held,
-                        });
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => {
-                    return Err(Failure::PartialSetupRolledBack {
-                        step: "store".into(),
-                        source: e.to_string(),
-                    });
-                }
-            }
-        }
+    if slug_profile(app).is_err() || slug_profile(profile).is_err() {
+        return Vec::new();
     }
+    runtime_marker::live_pids(base, &profile_dir(base, app, profile)).unwrap_or_default()
 }
 
-impl Drop for StoreLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+// A read-only observation for UI and OAuth guidance, not an authorization
+// grant. Mutation and launch still take the authoritative lifecycle lease.
+pub(crate) fn profile_is_running(base: &Path, app: &str, profile: &str) -> Result<bool, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let controller_running =
+        !runtime_marker::live_pids(base, &profile_dir(base, app, profile))?.is_empty();
+    #[cfg(target_os = "linux")]
+    if !controller_running {
+        return platform::desktop_worker_status(base, app, profile);
     }
+    Ok(controller_running)
 }
 
 fn slug_profile(s: &str) -> Result<(), Failure> {
@@ -1376,6 +1346,17 @@ pub fn add_profile(
     badge: Option<&str>,
     proxy: Option<&str>,
 ) -> Result<PathBuf, Failure> {
+    add_profile_with(base, app, profile, badge, proxy, platform::after_commit)
+}
+
+fn add_profile_with(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    badge: Option<&str>,
+    proxy: Option<&str>,
+    install: impl FnOnce(&Path, &Path, &Recipe, &str) -> Result<(), Failure>,
+) -> Result<PathBuf, Failure> {
     slug_profile(profile)?;
     if let Some(spec) = badge {
         if badge_colour(spec).is_none() {
@@ -1394,7 +1375,7 @@ pub fn add_profile(
             return Err(invalid(
                 "proxy",
                 0,
-                format!("'{url}' must be an http://, https:// or socks5:// URL"),
+                "expected an http://, https:// or socks5:// URL",
             ));
         }
     }
@@ -1405,172 +1386,169 @@ pub fn add_profile(
             reason: recipe.reason.clone(),
         });
     }
-    let _lock = StoreLock::acquire(base)?;
-    let previous = load_store(base)?;
+    let setup_error = |e: std::io::Error| Failure::PartialSetupRolledBack {
+        step: "profile store resolution".into(),
+        source: e.to_string(),
+    };
+    fs::create_dir_all(base).map_err(setup_error)?;
+    let base = fs::canonicalize(base).map_err(setup_error)?;
     let key = (app.to_string(), profile.to_string());
-    if previous.contains_key(&key) {
-        return Err(invalid(
+    let duplicate = || {
+        invalid(
             "profile",
             0,
             format!("profile {app}/{profile} already exists (remove it first)"),
-        ));
-    }
-    let dir = profile_dir(base, app, profile);
-    let parent = dir
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| base.to_path_buf());
-    let stage = parent.join(format!(".staging-{profile}-{}", std::process::id()));
-    if let Err(e) = stage_profile(&stage, &recipe, profile, badge) {
-        let _ = fs::remove_dir_all(&stage);
-        return Err(Failure::PartialSetupRolledBack {
-            step: "stage".into(),
-            source: e.to_string(),
-        });
-    }
-    let mut next = previous.clone();
-    next.insert(
-        key.clone(),
-        Entry {
-            app: app.to_string(),
-            profile: profile.to_string(),
-            badge: badge.map(str::to_string),
-            proxy: proxy.map(str::to_string),
-            links: BTreeMap::new(),
-            link_mode: None,
-            oauth_acknowledged: false,
-            status: recipe.status.clone(),
-        },
-    );
-    if let Err(f) = save_store(base, &next) {
-        let _ = fs::remove_dir_all(&stage);
-        return Err(Failure::PartialSetupRolledBack {
-            step: "store".into(),
-            source: f.to_string(),
-        });
-    }
-    if dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&dir) {
-            let _ = save_store(base, &previous);
-            let _ = fs::remove_dir_all(&stage);
-            return Err(Failure::PartialSetupRolledBack {
-                step: "commit".into(),
-                source: e.to_string(),
-            });
+        )
+    };
+    // Avoid doing native launcher work for an already registered profile.
+    // This snapshot is read-only: only the leased path may back up corruption.
+    let before = match catalog::snapshot(&base) {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            let lease = StoreLock::acquire(&base)?;
+            if lease.root() != base {
+                return Err(config_unlink::refuse(
+                    &base,
+                    "profile store changed during setup",
+                ));
+            }
+            catalog::load_locked(&lease)?
         }
+    };
+    if before.contains_key(&key) {
+        return Err(duplicate());
     }
-    if let Err(e) = fs::rename(&stage, &dir) {
-        let _ = save_store(base, &previous);
-        let _ = fs::remove_dir_all(&stage);
-        return Err(Failure::PartialSetupRolledBack {
-            step: "commit".into(),
-            source: e.to_string(),
-        });
+    let _lifecycle = profile_lifecycle_lock(&base, app, profile)?;
+
+    let mut pending = profile_create::Creation::reserve(&base, app, profile)?;
+    let dir = pending.path().to_path_buf();
+    // Per-profile setup includes native shell/filesystem operations. The
+    // profile lease protects this identity without blocking other names.
+    // The catalog is still untouched; clicking a provisional native launcher
+    // cannot run this profile while its lifecycle lease is held.
+    let prepared = pending
+        .prepare(&recipe, badge)
+        .and_then(|()| pending.verify())
+        .and_then(|()| install(&base, &dir, &recipe, profile));
+    if let Err(f) = prepared {
+        pending.rollback()?;
+        return Err(f);
     }
-    if let Err(f) = platform::after_commit(&dir, &recipe, profile) {
-        let _ = fs::remove_dir_all(&dir);
-        let _ = save_store(base, &previous);
+
+    let committed = (|| {
+        let lease = StoreLock::acquire(&base)?;
+        if lease.root() != base {
+            return Err(config_unlink::refuse(
+                &base,
+                "profile store changed before catalog commit",
+            ));
+        }
+        pending.verify()?;
+        // Merge into the current catalog, not the snapshot taken before the
+        // launcher installed. Independent profiles may have committed since.
+        let mut entries = catalog::load_locked(&lease)?;
+        if entries.contains_key(&key) {
+            return Err(duplicate());
+        }
+        entries.insert(
+            key.clone(),
+            Entry {
+                app: app.to_string(),
+                profile: profile.to_string(),
+                badge: badge.map(str::to_string),
+                proxy: proxy.map(str::to_string),
+                links: BTreeMap::new(),
+                link_mode: None,
+                oauth_acknowledged: false,
+                status: recipe.status.clone(),
+            },
+        );
+        save_store(&base, &entries)
+    })();
+    if let Err(f) = committed {
+        // Nothing was committed to the catalog by this attempt. Remove only
+        // its verified native launcher and owned files, not any other writer.
+        pending.verify()?;
+        platform::remove_launcher(&base, &dir, &recipe.id, profile);
+        pending.rollback()?;
         return Err(f);
     }
     Ok(dir)
 }
 
-/// Verifies that `dir` may be purged: its resolved target must be strictly
-/// inside the managed profiles root, and nothing may be running from it.
-/// There is no override; purge never deletes outside the root.
-fn purge_guard(base: &Path, dir: &Path) -> Result<(), Failure> {
-    if fs::symlink_metadata(dir).is_err() {
-        return Ok(());
+pub fn remove_preview(
+    base: &Path,
+    app: &str,
+    profile: &str,
+    purge: bool,
+) -> Result<Vec<String>, Failure> {
+    // Strictly read-only: no catalog lease, no marker, no directory creation,
+    // no registry writes, and no launcher or backup mutation.
+    let entries = catalog::read_only(base)?;
+    let key = (app.to_string(), profile.to_string());
+    if !entries.contains_key(&key) {
+        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
     }
-    let root_path = base.join("profiles");
-    let root = match fs::canonicalize(&root_path) {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(Failure::IsolationBreachRisk {
-                path: root_path,
-                why: format!("managed profiles root cannot be resolved: {e}"),
-            });
-        }
-    };
-    let target = match fs::canonicalize(dir) {
-        Ok(t) => t,
-        Err(e) => {
-            return Err(Failure::IsolationBreachRisk {
-                path: dir.to_path_buf(),
-                why: format!("target cannot be resolved: {e}"),
-            });
-        }
-    };
-    if !target.starts_with(&root) || target == root {
-        return Err(Failure::IsolationBreachRisk {
-            path: dir.to_path_buf(),
-            why: format!(
-                "resolves outside {} (to {})",
-                root.display(),
-                target.display()
-            ),
-        });
+    let dir = profile_dir(base, app, profile);
+    if purge {
+        // Validate the same anchored directory chain the real purge checks.
+        profile_purge::Guard::capture(base, app, profile)?;
     }
-    let app = dir
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let profile = dir
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let pids = locked_pids(base, &app, &profile);
-    if !pids.is_empty() {
-        return Err(Failure::ProfileLocked {
-            profile: dir.to_path_buf(),
-            pids,
-        });
+    let mut lines = vec![
+        format!("catalog: {app}/{profile}"),
+        format!("profile: {}", dir.display()),
+    ];
+    if purge {
+        lines.push(format!("data: {}", dir.join("data").display()));
     }
-    Ok(())
-}
-
-/// Deletes a profile directory that purge_guard has already verified. A link
-/// is unlinked, never followed; a real directory is removed recursively.
-fn purge_dir(dir: &Path) -> std::io::Result<()> {
-    let md = fs::symlink_metadata(dir)?;
-    if md.file_type().is_symlink() {
-        #[cfg(windows)]
-        {
-            return fs::remove_dir(dir).or_else(|_| fs::remove_file(dir));
-        }
-        #[cfg(not(windows))]
-        {
-            return fs::remove_file(dir);
-        }
-    }
-    fs::remove_dir_all(dir)
+    lines.extend(platform::removal_preview(base, &dir, app, profile));
+    Ok(lines)
 }
 
 pub fn remove_profile(base: &Path, app: &str, profile: &str, purge: bool) -> Result<(), Failure> {
-    let _lock = StoreLock::acquire(base)?;
-    let previous = load_store(base)?;
+    let store = StoreLock::acquire(base)?;
+    // A store selected by an alias is fine. Resolve it once using the actual
+    // catalog lease, never by interpreting a redirected `profiles` as the root.
+    let base = store.root();
+    let previous = catalog::load_locked(&store)?;
     let key = (app.to_string(), profile.to_string());
     if !previous.contains_key(&key) {
         return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
     }
     let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
     let dir = profile_dir(base, app, profile);
-    if purge {
-        purge_guard(base, &dir)?;
+    let checked = profile_purge::Guard::capture(base, app, profile);
+    let checked = if purge { Some(checked?) } else { checked.ok() };
+    if purge && checked.as_ref().is_some_and(profile_purge::Guard::present) {
+        let pids = runtime_marker::live_pids(base, &profile_dir(base, app, profile))?;
+        if !pids.is_empty() {
+            return Err(Failure::ProfileLocked { profile: dir, pids });
+        }
     }
-    let recipe = find_recipe(app)?;
     let mut next = previous.clone();
     next.remove(&key);
     save_store(base, &next)?;
-    platform::remove_launcher(&dir, &recipe, profile);
-    if purge && fs::symlink_metadata(&dir).is_ok() {
-        if let Err(e) = purge_dir(&dir) {
-            let _ = save_store(base, &previous);
-            return Err(Failure::PartialSetupRolledBack {
-                step: "purge".into(),
-                source: e.to_string(),
-            });
+    if let Some(checked) = checked {
+        if let Err(f) = checked.revalidate() {
+            save_store(base, &previous)?;
+            return Err(f);
+        }
+        if purge {
+            match checked.erase(|quarantined| {
+                // Cleanup reads the moved profile's ownership receipt. A
+                // failure before quarantine leaves its launcher byte-for-byte
+                // intact, so restoring the catalog also restores usability.
+                platform::remove_launcher(base, quarantined, app, profile);
+            }) {
+                Ok(()) => (),
+                Err(profile_purge::EraseError::Unchanged(f)) => {
+                    save_store(base, &previous)?;
+                    return Err(f);
+                }
+                Err(profile_purge::EraseError::Quarantined(f)) => return Err(f),
+            }
+        } else if checked.present() {
+            platform::remove_launcher(base, &dir, app, profile);
         }
     }
     Ok(())
@@ -1659,42 +1637,52 @@ pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    pub working_dir: Option<PathBuf>,
+}
+
+fn absolute_launch_path(path: &Path) -> Result<PathBuf, Failure> {
+    std::path::absolute(path).map_err(|error| Failure::EnvUnsupported {
+        missing: format!("cannot resolve launch path {}: {error}", path.display()),
+        fix: "check the current directory and use an absolute executable or profile path".into(),
+    })
 }
 
 /// Finds the app binary: an explicit override first (must be a file), then the
 /// recipe's candidates for this OS (absolute paths directly, bare names on
-/// PATH). Missing => BinaryNotFound listing every path probed.
+/// PATH). Returns an absolute path so spawn uses the same candidate we checked.
 pub fn resolve_executable(
     recipe: &Recipe,
     override_path: Option<&Path>,
 ) -> Result<PathBuf, Failure> {
-    if let Some(p) = override_path {
-        if p.is_file() {
-            platform::check_supported(p)?;
-            if recipe.id == "vscode" {
-                vscode::check_profile_data_override(Some(p))?;
-            }
-            return Ok(p.to_path_buf());
+    let selected = if let Some(path) = override_path {
+        let absolute = absolute_launch_path(path)?;
+        if !absolute.is_file() {
+            return Err(Failure::BinaryNotFound {
+                app: recipe.id.clone(),
+                checked: vec![path.to_path_buf()],
+            });
         }
-        return Err(Failure::BinaryNotFound {
-            app: recipe.id.clone(),
-            checked: vec![p.to_path_buf()],
-        });
-    }
-    let (found, checked) = platform::resolve(recipe);
-    match found {
-        Some(p) => {
-            platform::check_supported(&p)?;
-            if recipe.id == "vscode" {
-                vscode::check_profile_data_override(Some(&p))?;
-            }
-            Ok(p)
-        }
-        None => Err(Failure::BinaryNotFound {
+        absolute
+    } else {
+        let (found, checked) = platform::resolve(recipe);
+        let found = found.ok_or_else(|| Failure::BinaryNotFound {
             app: recipe.id.clone(),
             checked,
-        }),
+        })?;
+        absolute_launch_path(&found)?
+    };
+    platform::check_supported(&selected)?;
+    if recipe.id == "vscode" {
+        vscode::check_profile_data_override(Some(&selected))?;
     }
+    Ok(selected)
+}
+
+struct PreparedCommand {
+    spec: CommandSpec,
+    bwrap: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    dbus_source: Option<usize>,
 }
 
 pub fn build_command(
@@ -1704,18 +1692,60 @@ pub fn build_command(
     sandbox: bool,
     binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
+    build_launch_command(recipe, base, profile, sandbox, binary_path, None)
+        .map(|prepared| prepared.spec)
+}
+
+fn build_launch_command(
+    recipe: &Recipe,
+    base: &Path,
+    profile: &str,
+    sandbox: bool,
+    binary_path: Option<&Path>,
+    profile_proxy: Option<&str>,
+) -> Result<PreparedCommand, Failure> {
     if recipe.status == Status::Unsupported {
         return Err(Failure::AppUnsupported {
             app: recipe.id.clone(),
             reason: recipe.reason.clone(),
         });
     }
+    // Previews resolve an installed candidate for consistency with `run`.
+    // An explicit path still resolves against the caller's directory and may
+    // name an executable that is not installed yet.
+    let explicit = binary_path.map(absolute_launch_path).transpose()?;
+    let selected = match explicit {
+        Some(path) => Some(path),
+        None => platform::resolve(recipe)
+            .0
+            .and_then(|found| absolute_launch_path(&found).ok()),
+    };
     if recipe.id == "vscode" {
-        vscode::check_profile_data_override(binary_path)?;
+        vscode::check_profile_data_override(selected.as_deref())?;
     }
-    let dir = profile_dir(base, &recipe.id, profile).join("data");
-    let exe = match binary_path {
-        Some(p) => p.to_string_lossy().into_owned(),
+    let mut dir = profile_dir(base, &recipe.id, profile).join("data");
+    // Linux Telegram's legacy importer reads and removes files relative to
+    // the initial working directory even when -workdir sets its data root.
+    let needs_private_cwd = cfg!(target_os = "linux")
+        && (recipe.id == "telegram" || profile_template::has_profile_workdir(&recipe.args));
+    let working_dir = if needs_private_cwd {
+        dir = absolute_launch_path(&dir)?;
+        Some(dir.clone())
+    } else {
+        None
+    };
+    let exe = match selected {
+        // The bubblewrap plan uses UTF-8 arguments for its read-only bind and
+        // target. Refuse rather than rendering a different filesystem path.
+        Some(path) if sandbox => {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| Failure::EnvUnsupported {
+                    missing: "the sandboxed executable path is not valid Unicode".into(),
+                    fix: "choose a Unicode path for the sandboxed executable".into(),
+                })?
+        }
+        Some(path) => path.to_string_lossy().into_owned(),
         None => recipe
             .executables
             .get(os_key())
@@ -1726,34 +1756,40 @@ pub fn build_command(
                 checked: vec![],
             })?,
     };
-    let dir_text = dir.to_string_lossy();
-    let sep = std::path::MAIN_SEPARATOR;
-    let fill = |s: &str| {
-        s.replace("{profile_dir}/", &format!("{dir_text}{sep}"))
-            .replace("{profile_dir}", &dir_text)
-    };
-    let mut args: Vec<String> = recipe.args.iter().map(|a| fill(a)).collect();
+    let fill = |s: &str| profile_template::expand(s, &dir);
+    let mut args: Vec<String> = recipe
+        .args
+        .iter()
+        .map(|arg| profile_template::expand_arg(arg, &dir))
+        .collect::<Result<_, _>>()?;
     if recipe.args.iter().any(|a| a.starts_with("--user-data-dir")) {
         args.push(format!("--class=separately-{}-{}", recipe.id, profile));
     }
-    let env: Vec<(String, String)> = recipe
+    let mut env: Vec<(String, String)> = recipe
         .env
         .iter()
         .map(|(k, v)| (k.clone(), fill(v)))
         .collect();
-    if sandbox {
-        if os_key() != "linux" {
-            return Err(Failure::EnvUnsupported {
-                missing: "--sandbox needs bubblewrap, which is Linux-only".into(),
-                fix: "run without --sandbox on macOS and Windows".into(),
-            });
+    if let Some(proxy) = profile_proxy {
+        // Resolve the profile preference before rendering either a normal
+        // process environment or bwrap's inner environment. Duplicate keys
+        // would otherwise let recipe order or an inherited alias win.
+        const PROXY_KEYS: [&str; 2] = ["HTTP_PROXY", "HTTPS_PROXY"];
+        env.retain(|(key, _)| !PROXY_KEYS.iter().any(|name| key.eq_ignore_ascii_case(name)));
+        for key in PROXY_KEYS {
+            env.push((key.into(), proxy.into()));
+            // Windows environment key matching is case insensitive.
+            // Other systems need both spellings for clients such as curl.
+            #[cfg(not(windows))]
+            env.push((key.to_ascii_lowercase(), proxy.into()));
         }
-        platform::preflight_sandbox()?;
+        env.sort_unstable();
+    }
+    if sandbox {
+        let bwrap = platform::verified_bwrap()?;
+        // A plan can name a profile before it exists; only an actual launch
+        // may provision its bind source after acquiring the profile guard.
         let home = dir.join("home");
-        fs::create_dir_all(&home).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "sandbox".into(),
-            source: e.to_string(),
-        })?;
         let mut extra_binds: Vec<PathBuf> = vec![];
         if let Some(entry) = peek_entry(base, &recipe.id, profile) {
             for source in entry.links.values() {
@@ -1770,17 +1806,45 @@ pub fn build_command(
                 }
             }
         }
-        let bargs = platform::bwrap_plan(recipe, &dir, &home, &exe, args, extra_binds, env.clone());
-        return Ok(CommandSpec {
-            program: "bwrap".into(),
-            args: bargs,
-            env,
+        // Bubblewrap inherits the command environment (we do not use
+        // --clearenv). Keep potentially authenticated proxy URLs out of
+        // its argument vector; launch_profile still supplies the raw env.
+        let sandbox_args_env = env
+            .iter()
+            .filter(|(key, _)| !proxy::is_endpoint_variable(key))
+            .cloned()
+            .collect();
+        let (bargs, _dbus_source) = platform::bwrap_plan(
+            recipe,
+            &dir,
+            &home,
+            &exe,
+            args,
+            extra_binds,
+            sandbox_args_env,
+        );
+        return Ok(PreparedCommand {
+            spec: CommandSpec {
+                program: "bwrap".into(),
+                args: bargs,
+                env,
+                working_dir,
+            },
+            bwrap: Some(bwrap),
+            #[cfg(target_os = "linux")]
+            dbus_source: _dbus_source,
         });
     }
-    Ok(CommandSpec {
-        program: exe,
-        args,
-        env,
+    Ok(PreparedCommand {
+        spec: CommandSpec {
+            program: exe,
+            args,
+            env,
+            working_dir,
+        },
+        bwrap: None,
+        #[cfg(target_os = "linux")]
+        dbus_source: None,
     })
 }
 
@@ -1814,6 +1878,28 @@ pub fn desktop_entry(
     icon: &Path,
     executable: &Path,
 ) -> std::io::Result<String> {
+    render_desktop_entry(recipe, profile, icon, executable, None)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn owned_desktop_entry(
+    recipe: &Recipe,
+    profile: &str,
+    icon: &Path,
+    executable: &Path,
+    store: &Path,
+    recipes: &Path,
+) -> std::io::Result<String> {
+    render_desktop_entry(recipe, profile, icon, executable, Some((store, recipes)))
+}
+
+fn render_desktop_entry(
+    recipe: &Recipe,
+    profile: &str,
+    icon: &Path,
+    executable: &Path,
+    roots: Option<(&Path, &Path)>,
+) -> std::io::Result<String> {
     let binary = executable
         .to_str()
         .filter(|path| executable.is_absolute() && !path.chars().any(char::is_control))
@@ -1827,7 +1913,25 @@ pub fn desktop_entry(
     // GIO checks argv[0] before field expansion, and the Exec spec forbids '='
     // in argv[0]. For those cases use a fixed dispatcher and pass the binary
     // as data, never as part of shell source. TryExec checks the real path.
-    let command = if binary.contains(['%', '=']) {
+    let command = if let Some((store, recipes)) = roots {
+        let path_arg = |p: &Path| {
+            p.to_str()
+                .filter(|text| p.is_absolute() && !text.chars().any(char::is_control))
+                .map(desktop_exec_argument)
+                .ok_or_else(|| std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "desktop store and recipe roots must be absolute UTF-8 without control characters",
+                ))
+        };
+        let script = desktop_exec_argument(
+            r#"export SEPARATELY_HOME="$1" SEPARATELY_RECIPES_DIR="$2"; shift 2; exec "$@""#,
+        );
+        format!(
+            "/bin/sh -c {script} separately-launcher {} {} {argument}",
+            path_arg(store)?,
+            path_arg(recipes)?,
+        )
+    } else if binary.contains(['%', '=']) {
         format!(
             "/bin/sh -c {} separately-launcher {argument}",
             desktop_exec_argument(r#"exec "$@""#)
@@ -1842,7 +1946,7 @@ pub fn desktop_entry(
     };
     Ok(format!(
         "[Desktop Entry]\nType=Application\nName={} ({})\nTryExec={}\nExec={command} run {} {}{}\nIcon={}\nStartupWMClass=separately-{}-{}\nCategories=Utility;\n",
-        recipe.name,
+        desktop_value(&recipe.name),
         profile,
         desktop_value(binary),
         recipe.id,
@@ -1869,6 +1973,73 @@ pub fn windows_launcher(recipe: &Recipe, profile: &str) -> String {
         recipe.name, profile, recipe.id, profile)
 }
 
+/// Refreshes a registered desktop launcher without recreating the profile
+/// or adopting an unowned legacy entry.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn refresh_profile_launcher(base: &Path, app: &str, profile: &str) -> Result<PathBuf, Failure> {
+    slug_profile(app)?;
+    slug_profile(profile)?;
+    let missing = || invalid("profile", 0, format!("no profile {app}/{profile}"));
+    let key = (app.to_owned(), profile.to_owned());
+    // Do not create a store lock in an unregistered or mistyped store. The
+    // second read after the lock protects against a concurrent removal.
+    if !load_store(base)?.contains_key(&key) {
+        return Err(missing());
+    }
+    let lock = StoreLock::acquire(base)?;
+    let entry = catalog::load_locked(&lock)?
+        .remove(&key)
+        .ok_or_else(missing)?;
+    let recipe = find_recipe(app)?;
+    if recipe.status == Status::Unsupported {
+        return Err(Failure::AppUnsupported {
+            app: app.to_owned(),
+            reason: recipe.reason.clone(),
+        });
+    }
+    let dir = profile_dir(base, app, profile);
+    // A registration is attached only to real data managed by this store.
+    // Do not create a missing profile or follow an external data-root link.
+    let expected = fs::canonicalize(base).map(|store| profile_dir(&store, app, profile));
+    if !matches!((fs::canonicalize(&dir), expected), (Ok(actual), Ok(expected)) if actual == expected)
+        || !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir())
+        || !fs::symlink_metadata(dir.join("data")).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(Failure::IsolationBreachRisk {
+            path: dir,
+            why: "expected a real profile and data directory in this store".into(),
+        });
+    }
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
+    let pids = runtime_marker::live_pids(base, &profile_dir(base, app, profile))?;
+    if !pids.is_empty() {
+        return Err(Failure::ProfileLocked { profile: dir, pids });
+    }
+    let badge = entry
+        .badge
+        .as_deref()
+        .and_then(badge_colour)
+        .unwrap_or(DEFAULT_BADGE);
+    #[cfg(target_os = "macos")]
+    {
+        platform::refresh_wrapper(base, &dir, &recipe, profile, badge)
+    }
+    #[cfg(target_os = "linux")]
+    platform::refresh_menu(base, &dir, &recipe, profile, badge)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn refresh_profile_launcher(
+    _base: &Path,
+    app: &str,
+    _profile: &str,
+) -> Result<PathBuf, Failure> {
+    Err(Failure::AppUnsupported {
+        app: app.to_owned(),
+        reason: "wrapper-refresh is available on Linux and macOS".into(),
+    })
+}
+
 pub fn write_launcher(
     base: &Path,
     recipe: &Recipe,
@@ -1876,55 +2047,36 @@ pub fn write_launcher(
     badge: Option<&str>,
 ) -> Result<PathBuf, Failure> {
     let dir = profile_dir(base, &recipe.id, profile);
-    write_launcher_into(&dir, recipe, profile, badge).map_err(|e| Failure::PartialSetupRolledBack {
-        step: "launcher".into(),
-        source: e.to_string(),
+    write_launcher_icons(&dir, recipe, badge).map_err(|error| Failure::PartialSetupRolledBack {
+        step: "launcher icons".into(),
+        source: error.to_string(),
+    })?;
+    platform::after_commit(base, &dir, recipe, profile)?;
+    platform::launcher_path(base, &dir, &recipe.id, profile).ok_or_else(|| {
+        Failure::PartialSetupRolledBack {
+            step: "read launcher registration".into(),
+            source: "launcher registration is missing".into(),
+        }
     })
 }
 
-fn write_launcher_into(
-    dir: &Path,
-    recipe: &Recipe,
-    profile: &str,
-    badge: Option<&str>,
-) -> std::io::Result<PathBuf> {
+fn write_launcher_icons(dir: &Path, recipe: &Recipe, badge: Option<&str>) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    let icon = dir.join("icon.svg");
-    fs::write(&icon, badged_svg(&recipe.name, badge.unwrap_or("#e11d48")))?;
+    fs::write(
+        dir.join("icon.svg"),
+        badged_svg(&recipe.name, badge.unwrap_or("#e11d48")),
+    )?;
     let rgb = badge.and_then(badge_colour).unwrap_or(DEFAULT_BADGE);
-    let ico = dir.join("icon.ico");
-    fs::write(&ico, badged_ico(rgb))?;
-    let p = platform::write_launcher(dir, recipe, profile, &ico)?;
+    fs::write(dir.join("icon.ico"), badged_ico(rgb))?;
     #[cfg(target_os = "macos")]
-    {
-        let resources = p.join("Contents").join("Resources");
-        fs::create_dir_all(&resources)?;
-        fs::write(resources.join("icon.icns"), badged_icns(rgb))?;
-    }
-    Ok(p)
-}
-
-fn stage_profile(
-    stage: &Path,
-    recipe: &Recipe,
-    profile: &str,
-    badge: Option<&str>,
-) -> std::io::Result<()> {
-    fs::create_dir_all(stage.join("data"))?;
-    write_launcher_into(stage, recipe, profile, badge)?;
+    fs::write(dir.join("icon.icns"), badged_icns(rgb))?;
+    #[cfg(target_os = "linux")]
+    fs::write(dir.join("icon.png"), badged_png(rgb, 128))?;
     Ok(())
 }
 
 fn check_store(base: &Path) -> Result<usize, String> {
-    let path = store_path(base);
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e.to_string()),
-    };
-    let value = parse_json_text(&text)?;
-    let entries = store_from_json(value)?;
-    Ok(entries.len())
+    catalog::snapshot(base).map(|entries| entries.len())
 }
 
 pub struct SchemaFacts {
@@ -2079,16 +2231,14 @@ pub fn probe_env_doctor() -> Report {
 }
 
 fn peek_entry(base: &Path, app: &str, profile: &str) -> Option<Entry> {
-    let text = fs::read_to_string(store_path(base)).ok()?;
-    let value = parse_json_text(&text).ok()?;
-    let entries = store_from_json(value).ok()?;
+    let entries = catalog::snapshot(base).ok()?;
     entries
         .get(&(app.to_string(), profile.to_string()))
         .cloned()
 }
 
-/// The launch plan plus the profile's stored environment: a per-profile
-/// proxy is injected as HTTP_PROXY / HTTPS_PROXY.
+/// User-visible launch plan. Proxy endpoints are useful for diagnostics;
+/// authentication details are not. The actual launch keeps the raw env.
 pub fn plan_spec(
     recipe: &Recipe,
     base: &Path,
@@ -2096,15 +2246,31 @@ pub fn plan_spec(
     sandbox: bool,
     binary_path: Option<&Path>,
 ) -> Result<CommandSpec, Failure> {
-    let mut spec = build_command(recipe, base, profile, sandbox, binary_path)?;
-    if let Some(entry) = peek_entry(base, &recipe.id, profile) {
-        if let Some(proxy) = entry.proxy {
-            spec.env.push(("HTTP_PROXY".into(), proxy.clone()));
-            spec.env.push(("HTTPS_PROXY".into(), proxy));
+    let mut spec = plan_launch_spec(recipe, base, profile, sandbox, binary_path)?.spec;
+    for (key, value) in &mut spec.env {
+        if proxy::is_endpoint_variable(key) {
+            *value = proxy::display_endpoint(value);
         }
     }
-    spec.env.sort();
     Ok(spec)
+}
+
+fn plan_launch_spec(
+    recipe: &Recipe,
+    base: &Path,
+    profile: &str,
+    sandbox: bool,
+    binary_path: Option<&Path>,
+) -> Result<PreparedCommand, Failure> {
+    let proxy = peek_entry(base, &recipe.id, profile).and_then(|entry| entry.proxy);
+    build_launch_command(
+        recipe,
+        base,
+        profile,
+        sandbox,
+        binary_path,
+        proxy.as_deref(),
+    )
 }
 
 pub fn plan_json(
@@ -2115,10 +2281,6 @@ pub fn plan_json(
     binary_path: Option<&Path>,
 ) -> Result<String, Failure> {
     let spec = plan_spec(recipe, base, profile, sandbox, binary_path)?;
-    let binary = match binary_path {
-        Some(p) => p.display().to_string(),
-        None => spec.program.clone(),
-    };
     let data_dir = profile_dir(base, &recipe.id, profile).join("data");
     let isolation_mode = if sandbox { "bubblewrap" } else { "flag-only" };
     let oauth = match recipe.oauth_mode {
@@ -2136,19 +2298,32 @@ pub fn plan_json(
         .iter()
         .map(|(k, v)| format!("[\"{}\",\"{}\"]", json_escape(k), json_escape(v)))
         .collect();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let wrapper = {
         let dir = profile_dir(base, &recipe.id, profile);
-        let path = platform::launcher_path(&dir, recipe, profile);
-        format!(",\"wrapper\":\"{}\"", json_escape(&path.to_string_lossy()))
+        let field = if cfg!(target_os = "macos") {
+            "wrapper"
+        } else {
+            "launcher"
+        };
+        match platform::launcher_path(base, &dir, &recipe.id, profile) {
+            Some(path) => format!(",\"{field}\":\"{}\"", json_escape(&path.to_string_lossy())),
+            None => format!(",\"{field}\":null"),
+        }
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     let wrapper = String::new();
+    let working_dir = spec.working_dir.as_ref().map_or_else(String::new, |path| {
+        format!(
+            ",\"working_dir\":\"{}\"",
+            json_escape(&path.to_string_lossy())
+        )
+    });
     Ok(format!(
-        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"{}}}\n",
+        "{{\"app\":\"{}\",\"args\":[{}],\"binary\":\"{}\",\"data_dir\":\"{}\",\"env\":[{}],\"isolation_mode\":\"{}\",\"oauth_guidance\":\"{}\",\"oauth_mode\":\"{}\",\"profile\":\"{}\"{}{}}}\n",
         json_escape(&recipe.id),
         args.join(","),
-        json_escape(&binary),
+        json_escape(&spec.program),
         json_escape(&data_dir.to_string_lossy()),
         env.join(","),
         isolation_mode,
@@ -2156,6 +2331,7 @@ pub fn plan_json(
         oauth,
         json_escape(profile),
         wrapper,
+        working_dir,
     ))
 }
 
@@ -2179,16 +2355,6 @@ pub fn oauth_guidance(recipe: &Recipe) -> String {
     }
 }
 
-fn store_snapshot(base: &Path) -> Result<BTreeMap<(String, String), Entry>, String> {
-    let text = match fs::read_to_string(store_path(base)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let value = parse_json_text(&text)?;
-    store_from_json(value)
-}
-
 pub fn oauth_acknowledged(base: &Path, app: &str, profile: &str) -> bool {
     peek_entry(base, app, profile)
         .map(|e| e.oauth_acknowledged)
@@ -2197,11 +2363,11 @@ pub fn oauth_acknowledged(base: &Path, app: &str, profile: &str) -> bool {
 
 pub fn running_profiles(base: &Path, app: &str) -> Vec<String> {
     let mut out = vec![];
-    let Ok(entries) = store_snapshot(base) else {
+    let Ok(entries) = catalog::snapshot(base) else {
         return out;
     };
     for (a, p) in entries.keys() {
-        if a == app && !locked_pids(base, a, p).is_empty() {
+        if a == app && matches!(profile_is_running(base, a, p), Ok(true)) {
             out.push(p.clone());
         }
     }
@@ -2209,8 +2375,8 @@ pub fn running_profiles(base: &Path, app: &str) -> Vec<String> {
 }
 
 pub fn ack_oauth(base: &Path, app: &str, profile: &str) -> Result<(), Failure> {
-    let _lock = StoreLock::acquire(base)?;
-    let previous = load_store(base)?;
+    let lock = StoreLock::acquire(base)?;
+    let previous = catalog::load_locked(&lock)?;
     let key = (app.to_string(), profile.to_string());
     if !previous.contains_key(&key) {
         return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
@@ -2260,6 +2426,17 @@ pub fn oauth_run_warning(base: &Path, recipe: &Recipe, profile: &str) -> Option<
 /// The single launch path: resolves the binary, takes the live-profile guard,
 /// builds the same plan as `plan --dry-run`, holds the process job, starts the
 /// window stamper and D-Bus proxy where supported, and waits for the app.
+/// Maps a launched app's raw exit status out of Separately's own failure-code
+/// range so scripts can tell an app exit from a Separately failure. See
+/// docs/failure-model.md ("Child exit codes").
+pub fn app_exit_code(status: i32) -> i32 {
+    if status == 2 || (10..=33).contains(&status) {
+        status + 64
+    } else {
+        status
+    }
+}
+
 pub fn launch_profile(
     base: &Path,
     recipe_id: &str,
@@ -2277,7 +2454,19 @@ pub fn launch_profile(
     }
     let exe = resolve_executable(&recipe, opts.binary_path.as_deref())?;
     let _profile = ProfileRun::acquire(base, recipe_id, profile)?;
-    let spec = plan_spec(&recipe, base, profile, opts.sandbox, Some(&exe))?;
+    let prepared = plan_launch_spec(&recipe, base, profile, opts.sandbox, Some(&exe))?;
+    let PreparedCommand {
+        spec,
+        bwrap,
+        #[cfg(target_os = "linux")]
+        dbus_source,
+    } = prepared;
+    let data = profile_dir(base, &recipe.id, profile).join("data");
+    profile_template::prepare_private_recipe_dirs(base, &data, &recipe.env)?;
+    #[cfg(target_os = "linux")]
+    if opts.sandbox {
+        profile_template::prepare_sandbox_home(base, &data)?;
+    }
     let job = Job::new()?;
     let warning = if opts.no_oauth_warn {
         None
@@ -2291,33 +2480,57 @@ pub fn launch_profile(
         let _ = ack_oauth(base, &recipe.id, profile);
     }
     #[cfg(target_os = "linux")]
-    let mut dbus_proxy: Option<DbusProxy> = None;
-    #[cfg(target_os = "linux")]
-    if opts.sandbox {
-        if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-            if !addr.is_empty() {
-                let socket = dbus_proxy_socket(base, &recipe.id, profile);
-                dbus_proxy = Some(start_dbus_proxy(&addr, &socket)?);
-            }
+    let (spec, dbus_proxy) = match dbus_source {
+        Some(index) => {
+            let addr =
+                std::env::var("DBUS_SESSION_BUS_ADDRESS").map_err(|_| Failure::EnvUnsupported {
+                    missing: "D-Bus session address disappeared before launch".into(),
+                    fix: "start Separately from an active desktop session".into(),
+                })?;
+            let proxy = platform::start_private_dbus_proxy(&addr)?;
+            let mut spec = spec;
+            spec.args[index] = proxy.socket().to_string_lossy().into_owned();
+            (spec, Some(proxy))
         }
+        None => (spec, None),
+    };
+    // The display plan is text; execute the validated native path directly,
+    // without searching PATH again or replacing non-Unicode bytes.
+    let mut cmd = Command::new(bwrap.as_deref().unwrap_or(exe.as_path()));
+    if let Some(path) = &spec.working_dir {
+        // Recheck before selecting the directory, rather than trusting stale
+        // launcher output or following a redirected profile root.
+        config_link::verify_data_directory(base, &data)?;
+        cmd.current_dir(path);
     }
-    let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
+    #[cfg(target_os = "linux")]
+    let track_desktop_group = platform::prepare_desktop_group(&mut cmd, opts.sandbox)?;
+    #[cfg(target_os = "linux")]
+    let _worker_lease = if track_desktop_group {
+        Some(platform::lend_desktop_worker_lease(
+            &mut cmd, base, recipe_id, profile,
+        )?)
+    } else {
+        None
+    };
     let mut child = cmd.spawn().map_err(|e| Failure::EnvUnsupported {
         missing: format!("could not launch {}: {e}", exe.display()),
         fix: "check that the file is executable for this user".into(),
     })?;
     let _ = job.assign(child.id());
+    #[cfg(target_os = "linux")]
+    let leader = child.id();
     #[cfg(target_os = "windows")]
     let stamping = recipe.window_stamp || opts.stamp_windows;
     #[cfg(target_os = "windows")]
     let window_watch = if stamping {
-        let aumid = format!("Separately.{}.{}", recipe.id, profile);
-        let icon = profile_dir(base, &recipe.id, profile).join("icon.ico");
-        job.watch_windows(&aumid, &icon)
+        let dir = profile_dir(base, &recipe.id, profile);
+        platform::registered_app_id(base, &dir, &recipe.id, profile)
+            .and_then(|id| job.watch_windows(&id, &dir.join("icon.ico")))
     } else {
         None
     };
@@ -2328,6 +2541,10 @@ pub fn launch_profile(
     // The window's icon handle must outlive the app: stop the watcher
     // (and destroy the HICON) only once the job is empty.
     job.wait_empty();
+    #[cfg(target_os = "linux")]
+    if track_desktop_group {
+        platform::wait_for_desktop_group(leader);
+    }
     #[cfg(target_os = "windows")]
     if let Some(watch) = window_watch {
         watch.stop();
@@ -2426,6 +2643,7 @@ fn is_auth_path(recipe: &Recipe, rel: &str) -> bool {
         "keyring",
         "tokens",
         "credentials",
+        "local state",
     ];
     if banned.iter().any(|b| lower.contains(b)) {
         return true;
@@ -2466,90 +2684,6 @@ fn clean_rel(rel: &str) -> Option<PathBuf> {
     }
 }
 
-fn remove_link(target: &Path) -> std::io::Result<()> {
-    let md = fs::symlink_metadata(target)?;
-    if md.file_type().is_symlink() {
-        #[cfg(windows)]
-        {
-            return fs::remove_dir(target).or_else(|_| fs::remove_file(target));
-        }
-        #[cfg(not(windows))]
-        {
-            return fs::remove_file(target);
-        }
-    }
-    if md.is_dir() {
-        fs::remove_dir_all(target)
-    } else {
-        fs::remove_file(target)
-    }
-}
-
-#[cfg(unix)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(_a: &Path, _b: &Path) -> bool {
-    false
-}
-
-fn link_one(source: &Path, target: &Path, mode: &mut Option<String>) -> Result<(), Failure> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, target).map_err(|e| {
-            Failure::PartialSetupRolledBack {
-                step: "link".into(),
-                source: e.to_string(),
-            }
-        })?;
-        *mode = Some("symlink".into());
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        match std::os::windows::fs::symlink_file(source, target) {
-            Ok(()) => {
-                *mode = Some("symlink".into());
-                Ok(())
-            }
-            Err(e) if e.raw_os_error() == Some(1314) => {
-                if source.is_dir() {
-                    return Err(Failure::EnvUnsupported {
-                        missing: "directory symlinks need Developer Mode or elevation".into(),
-                        fix: "enable Developer Mode, or unlink --copy".into(),
-                    });
-                }
-                std::fs::hard_link(source, target).map_err(|e| {
-                    Failure::PartialSetupRolledBack {
-                        step: "link".into(),
-                        source: e.to_string(),
-                    }
-                })?;
-                *mode = Some("hardlink".into());
-                Ok(())
-            }
-            Err(e) => Err(Failure::PartialSetupRolledBack {
-                step: "link".into(),
-                source: e.to_string(),
-            }),
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (source, target, mode);
-        Err(Failure::EnvUnsupported {
-            missing: "no symlinks on this platform".into(),
-            fix: "use macOS, Linux or Windows".into(),
-        })
-    }
-}
-
 pub struct LinkOptions<'a> {
     pub names: &'a [String],
     pub source: Option<&'a Path>,
@@ -2564,141 +2698,98 @@ pub fn link_profile(
     opts: &LinkOptions,
 ) -> Result<(Vec<String>, bool), Failure> {
     let recipe = find_recipe(app)?;
-    let _lock = StoreLock::acquire(base)?;
-    let previous = load_store(base)?;
+    let lock = StoreLock::acquire(base)?;
+    let mut next = catalog::load_locked(&lock)?;
     let key = (app.to_string(), profile.to_string());
-    let Some(entry) = previous.get(&key) else {
-        return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
-    };
-    let data = profile_dir(base, app, profile).join("data");
-    if !data.is_dir() {
-        return Err(invalid(
-            "profile",
-            0,
-            format!("no profile data dir for {app}/{profile}"),
-        ));
+    let entry = next
+        .get(&key)
+        .ok_or_else(|| invalid("profile", 0, format!("no profile {app}/{profile}")))?;
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
+    let pids = runtime_marker::live_pids(base, &profile_dir(base, app, profile))?;
+    if !pids.is_empty() {
+        return Err(Failure::ProfileLocked {
+            profile: profile_dir(base, app, profile),
+            pids,
+        });
     }
-    let names: Vec<String> = if opts.names.is_empty() {
+    let names = if opts.names.is_empty() {
         recipe.shareable_paths.clone()
     } else {
         opts.names.to_vec()
     };
     if names.is_empty() {
-        return Err(invalid(
-            "share",
-            0,
-            "no shareable paths to link".to_string(),
-        ));
+        return Err(invalid("share", 0, "no shareable paths to link"));
     }
-    let source_root = match opts.source {
-        Some(s) => s.to_path_buf(),
-        None => base.join("shared").join(app),
-    };
-    if !source_root.is_dir() {
-        return Err(invalid(
-            "source",
-            0,
-            format!("{} is not a directory", source_root.display()),
-        ));
-    }
-    let canonical_source_root =
-        fs::canonicalize(&source_root).map_err(|e| Failure::PartialSetupRolledBack {
-            step: "link".into(),
-            source: e.to_string(),
+    let source_root = opts
+        .source
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| base.join("shared").join(app));
+    let source_root = fs::canonicalize(&source_root)
+        .ok()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| {
+            invalid(
+                "source",
+                0,
+                format!("{} is not a readable directory", source_root.display()),
+            )
         })?;
-    let mut created: Vec<PathBuf> = vec![];
-    let mut links = entry.links.clone();
-    let mut mode: Option<String> = entry.link_mode.clone();
-    let mut failure: Option<Failure> = None;
+    let data = profile_dir(base, app, profile).join("data");
+    config_link::verify_data_directory(base, &data)?;
+    let mut edits = Vec::new();
     for name in &names {
-        let step = (|| -> Result<(), Failure> {
-            let Some(rel) = clean_rel(name) else {
-                return Err(Failure::IsolationBreachRisk {
-                    path: data.join(name),
-                    why: format!("'{name}' is not a safe relative path"),
-                });
-            };
-            if is_auth_path(&recipe, name) && !opts.unsafe_allow_auth {
-                return Err(Failure::IsolationBreachRisk {
-                    path: data.join(name),
-                    why: format!("'{name}' is an auth or session path (--unsafe-allow-auth)"),
-                });
-            }
-            let source = source_root.join(&rel);
-            if !source.exists() {
-                return Err(invalid(
-                    "share",
-                    0,
-                    format!("{} does not exist", source.display()),
-                ));
-            }
-            let canonical =
-                fs::canonicalize(&source).map_err(|e| Failure::PartialSetupRolledBack {
-                    step: "link".into(),
-                    source: e.to_string(),
-                })?;
-            if !canonical.starts_with(&canonical_source_root) {
-                return Err(Failure::IsolationBreachRisk {
-                    path: source,
-                    why: "resolves outside the source directory".to_string(),
-                });
-            }
-            let target = data.join(&rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| Failure::PartialSetupRolledBack {
-                    step: "link".into(),
-                    source: e.to_string(),
-                })?;
-            }
-            if fs::symlink_metadata(&target).is_ok() {
-                let same = fs::read_link(&target).map(|t| t == source).unwrap_or(false);
-                if !same {
-                    if !opts.replace {
-                        return Err(Failure::IsolationBreachRisk {
-                            path: target,
-                            why: "already exists and differs; pass --replace".to_string(),
-                        });
-                    }
-                    remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
-                        step: "link".into(),
-                        source: e.to_string(),
-                    })?;
-                } else {
-                    links.insert(name.clone(), source.to_string_lossy().into_owned());
-                    return Ok(());
-                }
-            }
-            link_one(&source, &target, &mut mode)?;
-            created.push(target);
-            links.insert(name.clone(), source.to_string_lossy().into_owned());
-            Ok(())
-        })();
-        if let Err(f) = step {
-            failure = Some(f);
-            break;
+        let rel = clean_rel(name)
+            .ok_or_else(|| config_unlink::refuse(&data.join(name), "not a safe relative path"))?;
+        let target = data.join(&rel);
+        if !opts.unsafe_allow_auth && is_auth_path(&recipe, name) {
+            return Err(config_unlink::refuse(
+                &target,
+                "auth or session path (--unsafe-allow-auth)",
+            ));
         }
-    }
-    if let Some(f) = failure {
-        for t in &created {
-            let _ = remove_link(t);
+        let source = fs::canonicalize(source_root.join(&rel)).map_err(|e| {
+            invalid(
+                "share",
+                0,
+                format!("{}: {e}", source_root.join(&rel).display()),
+            )
+        })?;
+        let source_rel = source
+            .strip_prefix(&source_root)
+            .map_err(|_| config_unlink::refuse(&source, "resolves outside the source directory"))?;
+        if !opts.unsafe_allow_auth
+            && (is_auth_path(&recipe, name) || is_auth_path(&recipe, &source_rel.to_string_lossy()))
+        {
+            return Err(config_unlink::refuse(
+                &target,
+                "auth or session path (--unsafe-allow-auth)",
+            ));
         }
-        return Err(f);
+        edits.push(config_link::Edit::plan(
+            base,
+            target,
+            source,
+            entry.links.get(name).map(Path::new),
+            opts.replace,
+            name,
+        )?);
     }
-    let mut next = previous.clone();
-    if let Some(e) = next.get_mut(&key) {
-        e.links = links;
-        e.link_mode = mode.clone();
-    }
-    if let Err(f) = save_store(base, &next) {
-        for t in &created {
-            let _ = remove_link(t);
+    config_link::validate_relationships(&edits, &data)?;
+    let hardlink = config_link::apply(base, &mut edits, |edits| {
+        let entry = next.get_mut(&key).expect("validated catalog entry");
+        for (name, edit) in names.iter().zip(edits) {
+            entry
+                .links
+                .insert(name.clone(), edit.source().to_string_lossy().into_owned());
         }
-        return Err(Failure::PartialSetupRolledBack {
-            step: "link".into(),
-            source: f.to_string(),
-        });
-    }
-    Ok((names, mode.as_deref() == Some("hardlink")))
+        if edits.iter().any(config_link::Edit::is_hardlink) {
+            entry.link_mode = Some("hardlink".into());
+        } else if entry.link_mode.is_none() {
+            entry.link_mode = Some("symlink".into());
+        }
+        save_store(base, &next)
+    })?;
+    Ok((names, hardlink))
 }
 
 pub fn unlink_profile(
@@ -2708,75 +2799,61 @@ pub fn unlink_profile(
     names: &[String],
     copy: bool,
 ) -> Result<Vec<String>, Failure> {
-    let _lock = StoreLock::acquire(base)?;
-    let previous = load_store(base)?;
+    let lock = StoreLock::acquire(base)?;
+    let previous = catalog::load_locked(&lock)?;
     let key = (app.to_string(), profile.to_string());
     let Some(entry) = previous.get(&key) else {
         return Err(invalid("profile", 0, format!("no profile {app}/{profile}")));
     };
-    let data = profile_dir(base, app, profile).join("data");
+    let _lifecycle = profile_lifecycle_lock(base, app, profile)?;
+    let pids = runtime_marker::live_pids(base, &profile_dir(base, app, profile))?;
+    if !pids.is_empty() {
+        return Err(Failure::ProfileLocked {
+            profile: profile_dir(base, app, profile),
+            pids,
+        });
+    }
     let wanted: Vec<String> = if names.is_empty() {
         entry.links.keys().cloned().collect()
     } else {
         names.to_vec()
     };
-    let mut links = entry.links.clone();
-    let mut done = vec![];
-    for name in &wanted {
-        let Some(rel) = clean_rel(name) else {
-            return Err(Failure::IsolationBreachRisk {
-                path: data.join(name),
-                why: format!("'{name}' is not a safe relative path"),
-            });
-        };
-        let target = data.join(&rel);
-        if fs::symlink_metadata(&target).is_err() {
-            links.remove(name);
-            continue;
-        }
-        if copy {
-            let is_dir = fs::metadata(&target).map(|m| m.is_dir()).unwrap_or(false);
-            if is_dir {
-                return Err(invalid(
-                    "share",
-                    0,
-                    format!("cannot --copy directory '{name}'"),
-                ));
-            }
-            let bytes = fs::read(&target).map_err(|e| Failure::PartialSetupRolledBack {
-                step: "unlink".into(),
-                source: e.to_string(),
-            })?;
-            let tmp = target.with_extension("separately-tmp");
-            fs::write(&tmp, &bytes).map_err(|e| Failure::PartialSetupRolledBack {
-                step: "unlink".into(),
-                source: e.to_string(),
-            })?;
-            remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
-                step: "unlink".into(),
-                source: e.to_string(),
-            })?;
-            fs::rename(&tmp, &target).map_err(|e| Failure::PartialSetupRolledBack {
-                step: "unlink".into(),
-                source: e.to_string(),
-            })?;
-        } else {
-            remove_link(&target).map_err(|e| Failure::PartialSetupRolledBack {
-                step: "unlink".into(),
-                source: e.to_string(),
-            })?;
-        }
-        links.remove(name);
-        done.push(name.clone());
-    }
+    let profile_root = profile_dir(base, app, profile);
+    let data = profile_root.join("data");
     let mut next = previous.clone();
-    if let Some(e) = next.get_mut(&key) {
-        e.links = links;
-        if e.links.is_empty() {
-            e.link_mode = None;
+    let mut paths = std::collections::BTreeSet::new();
+    let mut edits = Vec::new();
+    let mut done = Vec::new();
+    for name in &wanted {
+        let path = data.join(name);
+        let rel = clean_rel(name)
+            .ok_or_else(|| config_unlink::refuse(&path, "not a safe relative path"))?;
+        let target = data.join(&rel);
+        let source = entry
+            .links
+            .get(name)
+            .ok_or_else(|| config_unlink::refuse(&target, "not a registered shared path"))?;
+        let normalized = if cfg!(windows) {
+            target.to_string_lossy().to_ascii_lowercase()
+        } else {
+            target.to_string_lossy().into_owned()
+        };
+        if !paths.insert(normalized) {
+            return Err(config_unlink::refuse(&target, "duplicate requested path"));
+        }
+        let source = PathBuf::from(source);
+        if config_unlink::present_owned(base, &target, &source, copy)? {
+            edits.push(config_unlink::Edit::new(target, source));
+            done.push(name.clone());
+        }
+        if let Some(e) = next.get_mut(&key) {
+            e.links.remove(name);
         }
     }
-    save_store(base, &next)?;
+    if let Some(e) = next.get_mut(&key).filter(|e| e.links.is_empty()) {
+        e.link_mode = None;
+    }
+    config_unlink::apply(base, &mut edits, copy, || save_store(base, &next))?;
     Ok(done)
 }
 
@@ -2796,77 +2873,177 @@ pub fn diff_profile(base: &Path, app: &str, profile: &str, json: bool) -> Result
         }
     }
     names.sort();
-    let mut rows: Vec<(String, &str, i64, String, String)> = vec![];
     for name in &names {
-        let target = data.join(name);
-        let source = match entry.links.get(name) {
-            Some(s) => PathBuf::from(s),
-            None => source_root.join(name),
+        let Some(relative) = clean_rel(name) else {
+            continue;
         };
-        let mut delta = 0i64;
-        let mut hp = String::new();
-        let mut hs = String::new();
-        let class = match fs::symlink_metadata(&target) {
-            Err(_) => {
-                if source.exists() {
-                    "missing_in_profile"
-                } else {
-                    "missing_in_source"
-                }
-            }
-            Ok(m) => {
-                if m.file_type().is_symlink() {
-                    match fs::read_link(&target) {
-                        Ok(d) if d.exists() => {
-                            hs = fs::read(&d).map(|b| sha256_hex(&b)).unwrap_or_default();
-                            "linked"
-                        }
-                        _ => "broken_link",
-                    }
-                } else if !source.exists() {
-                    "missing_in_source"
-                } else if same_file(&target, &source) {
-                    "linked"
-                } else {
-                    let pb = fs::read(&target).unwrap_or_default();
-                    let sb = fs::read(&source).unwrap_or_default();
-                    hp = sha256_hex(&pb);
-                    hs = sha256_hex(&sb);
-                    delta = pb.len() as i64 - sb.len() as i64;
-                    if hp == hs {
-                        "identical"
-                    } else {
-                        "diverged"
-                    }
-                }
-            }
-        };
-        rows.push((name.clone(), class, delta, hp, hs));
+        let registered = entry.links.get(name).map(Path::new);
+        let default_source = source_root.join(&relative);
+        drift::secret_check(
+            base,
+            name,
+            &data.join(&relative),
+            registered.unwrap_or(&default_source),
+            registered.is_some(),
+        )?;
     }
+    let rows: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let inspected = match clean_rel(name) {
+                None => drift::Drift::skipped("unverified_path"),
+                Some(relative) => {
+                    let registered = entry.links.get(name).map(Path::new);
+                    let default_source = source_root.join(&relative);
+                    drift::inspect(
+                        base,
+                        &data.join(relative),
+                        registered.unwrap_or(&default_source),
+                        registered.is_some(),
+                    )
+                }
+            };
+            (name, inspected)
+        })
+        .collect();
     if json {
         let items: Vec<String> = rows
             .iter()
-            .map(|(n, c, d, hp, hs)| {
+            .map(|(name, result)| {
+                let reason = result
+                    .reason
+                    .map(|reason| format!(",\"reason\":\"{reason}\""))
+                    .unwrap_or_default();
                 format!(
-                    "{{\"class\":\"{}\",\"name\":\"{}\",\"sha256_profile\":\"{}\",\"sha256_source\":\"{}\",\"size_delta\":{}}}",
-                    c,
-                    json_escape(n),
-                    hp,
-                    hs,
-                    d
+                    "{{\"class\":\"{}\",\"name\":\"{}\",\"sha256_profile\":\"{}\",\"sha256_source\":\"{}\",\"size_delta\":{}{reason}}}",
+                    result.class,
+                    json_escape(name),
+                    result.profile_hash,
+                    result.source_hash,
+                    result.size_delta
                 )
             })
             .collect();
         Ok(format!("{{\"entries\":[{}]}}\n", items.join(",")))
     } else {
         let mut out = String::new();
-        for (n, c, d, ..) in &rows {
-            if *c == "diverged" {
-                out.push_str(&format!("{n}: {c} ({d:+} bytes)\n"));
+        for (name, result) in &rows {
+            if let Some(reason) = result.reason {
+                out.push_str(&format!("{name}: {} ({reason})\n", result.class));
+            } else if result.class == "diverged" {
+                out.push_str(&format!(
+                    "{name}: diverged ({:+} bytes)\n",
+                    result.size_delta
+                ));
             } else {
-                out.push_str(&format!("{n}: {c}\n"));
+                out.push_str(&format!("{name}: {}\n", result.class));
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod catalog_installation_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn late_catalog_conflict_cleans_only_its_own_prepared_profile() {
+        let base = std::env::temp_dir().join(format!(
+            "separately-catalog-conflict-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&base).unwrap();
+        let mut competing = BTreeMap::new();
+        let result = add_profile_with(
+            &base,
+            "cursor",
+            "unregistered",
+            None,
+            None,
+            |base, _, _, _| {
+                // Simulate an older catalog-only writer that doesn't use the
+                // current profile lease. Adding must not overwrite its entry.
+                let _lease = StoreLock::acquire(base)?;
+                let entry = Entry {
+                    app: "cursor".into(),
+                    profile: "unregistered".into(),
+                    badge: Some("green".into()),
+                    proxy: None,
+                    links: Default::default(),
+                    link_mode: None,
+                    oauth_acknowledged: true,
+                    status: Status::Untested,
+                };
+                competing.insert(("cursor".into(), "unregistered".into()), entry);
+                save_store(base, &competing)
+            },
+        );
+        assert!(matches!(result, Err(Failure::InvalidInput { .. })));
+        let final_state = load_store(&base).unwrap();
+        assert!(final_state[&("cursor".into(), "unregistered".into())].oauth_acknowledged);
+        assert!(!profile_dir(&base, "cursor", "unregistered").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn another_profile_can_commit_before_a_blocked_launcher_install_finishes() {
+        let base = std::env::temp_dir().join(format!(
+            "separately-launcher-contention-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&base).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let other_base = base.clone();
+        let slow = std::thread::spawn(move || {
+            add_profile_with(&other_base, "cursor", "slow", None, None, |_, _, _, _| {
+                ready_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(base.join("store.lease"))
+            .unwrap();
+        let catalog_was_available = lock.try_lock().is_ok();
+        let fast = if catalog_was_available {
+            lock.unlock().unwrap();
+            Some(add_profile_with(
+                &base,
+                "cursor",
+                "fast",
+                None,
+                None,
+                |_, _, _, _| Ok(()),
+            ))
+        } else {
+            None
+        };
+        let during = load_store(&base).unwrap();
+        let early_launch = ProfileRun::acquire(&base, "cursor", "slow").err();
+        release_tx.send(()).unwrap();
+        let slow = slow.join().unwrap();
+        let entries = load_store(&base).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+
+        assert!(slow.is_ok(), "{slow:?}");
+        assert!(
+            catalog_was_available,
+            "a slow per-profile launcher installation held the global catalog lease"
+        );
+        assert!(fast.is_some_and(|result| result.is_ok()));
+        assert!(during.contains_key(&("cursor".into(), "fast".into())));
+        assert!(!during.contains_key(&("cursor".into(), "slow".into())));
+        assert!(matches!(early_launch, Some(Failure::ProfileLocked { .. })));
+        assert!(entries.contains_key(&("cursor".into(), "fast".into())));
+        assert!(entries.contains_key(&("cursor".into(), "slow".into())));
     }
 }

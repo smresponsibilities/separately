@@ -131,6 +131,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Probe official VS Code fingerprint
+        id: vscode-fingerprint
         shell: bash
         run: |
           set -euo pipefail
@@ -141,13 +142,13 @@ jobs:
             dir="$(dirname "$SEPARATELY_E2E_VSCODE_BIN")"
             find "$dir" -maxdepth 4 -name 'product.json' -print || true
           fi
-          "$bin" probe "$SEPARATELY_E2E_VSCODE_BIN" --json > probe-vscode.json
-          cat probe-vscode.json
-          grep -Fq '"framework":"vscode_fork"' probe-vscode.json
-          grep -Fq '"detected_oauth_schemes":["vscode"]' probe-vscode.json
-          grep -Fq '"--user-data-dir={profile_dir}"' probe-vscode.json
-          grep -Fq '"VSCODE_CLI_DATA_DIR":"{profile_dir}/cli"' probe-vscode.json
-          cat probe-vscode.json >> "$GITHUB_STEP_SUMMARY"
+          "$bin" probe "$SEPARATELY_E2E_VSCODE_BIN" --json > probe-vscode-fingerprint.json
+          cat probe-vscode-fingerprint.json
+          grep -Fq '"framework":"vscode_fork"' probe-vscode-fingerprint.json
+          grep -Fq '"detected_oauth_schemes":["vscode"]' probe-vscode-fingerprint.json
+          grep -Fq '"--user-data-dir={profile_dir}"' probe-vscode-fingerprint.json
+          grep -Fq '"VSCODE_CLI_DATA_DIR":"{profile_dir}/cli"' probe-vscode-fingerprint.json
+          cat probe-vscode-fingerprint.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Probe official VS Code strategy ladder
         shell: bash
@@ -172,9 +173,13 @@ jobs:
           printf '```\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build and run VS Code E2E
+        # This checks the bundled recipe, not the preceding strategy ladder.
+        # Keep a ladder failure red, but collect the independent desktop evidence.
+        if: ${{ !cancelled() && steps.vscode-fingerprint.outcome == 'success' }}
         shell: bash
         run: |
           export SEPARATELY_E2E_RECEIPT="$RUNNER_TEMP/separately-vscode-receipt.json"
+          export SEPARATELY_E2E_PROBE_REPORT="probe-vscode-e2e-replay.json"
           cargo build --locked --release --bin separately
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a -s "-screen 0 1280x800x24 -ac" dbus-run-session -- env -u XAUTHORITY cargo test --locked --release --test e2e_real_app -- --ignored --nocapture
@@ -208,5 +213,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: probe-vscode-report-${{ runner.os }}
-          path: probe-vscode.json
+          path: |
+            probe-vscode-fingerprint.json
+            probe-vscode.json
+            probe-vscode-e2e-replay.json
           if-no-files-found: ignore

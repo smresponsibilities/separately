@@ -141,10 +141,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ needs.meta.outputs.version }}"
-          $asset = "separately-v$version-x86_64-pc-windows-msvc.zip"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/separately.exe", "LICENSE", "README.md" -DestinationPath "dist/$asset" -Force
-          Get-Item "dist/$asset" | Select-Object Name, Length
+          ./packaging/package-windows-x64.ps1 -Version $version -Binary target/x86_64-pc-windows-msvc/release/separately.exe -OutputDirectory dist
       - name: Package and smoke-test Linux tar.gz and deb
         if: matrix.kind == 'linux'
         shell: bash
@@ -245,7 +242,7 @@ jobs:
             echo "- targets_complete: \`${complete}\`"
             if [ "${#missing[@]}" -gt 0 ]; then echo "- missing assets: \`${missing[*]}\`"; fi
             echo ""
-            echo "| Target | Size (bytes) |"
+            echo "| Target (release build/target triple) | Stripped size (bytes; release profile thin LTO + strip + 1 CGU) |"
             echo "| --- | ---: |"
             for f in dist/size-*.txt; do
               if [ -f "$f" ]; then

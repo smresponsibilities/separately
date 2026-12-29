@@ -10,6 +10,9 @@ pub enum Framework {
     ChromiumCef,
     WebView2,
     Gecko,
+    LibreOffice,
+    TelegramDesktop,
+    KeePassXC,
     Qt,
     Gtk,
     Unknown,
@@ -23,6 +26,9 @@ impl Framework {
             Framework::ChromiumCef => "chromium_cef",
             Framework::WebView2 => "webview2",
             Framework::Gecko => "gecko",
+            Framework::LibreOffice => "libreoffice",
+            Framework::TelegramDesktop => "telegram_desktop",
+            Framework::KeePassXC => "keepassxc",
             Framework::Qt => "qt",
             Framework::Gtk => "gtk",
             Framework::Unknown => "unknown",
@@ -809,6 +815,66 @@ fn find_marker_rels(root_dirs: &[PathBuf], rels: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn is_telegram_desktop(target: &Target) -> bool {
+    let binary = &target.resolved_binary;
+    let Some(name) = binary.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // An embedded WebView does not own Telegram's application profile or
+    // single-instance socket. Require both product and CLI evidence before
+    // choosing the native recipe; a filename alone is not sufficient.
+    ["telegram", "telegram.exe", "telegram-desktop"]
+        .iter()
+        .any(|expected| name.eq_ignore_ascii_case(expected))
+        && file_contains_any(binary, &[b"Telegram Desktop", b"TelegramDesktop"]).is_some()
+        && file_contains_any(binary, &[b"-workdir"]).is_some()
+}
+
+fn is_keepassxc(target: &Target) -> bool {
+    let binary = &target.resolved_binary;
+    let Some(name) = binary.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // Require vendor identity and evidence of the split configuration API
+    // in the actual executable, not just a Qt dependency or filename.
+    ["keepassxc", "keepassxc.exe"]
+        .iter()
+        .any(|expected| name.eq_ignore_ascii_case(expected))
+        && file_contains_any(binary, &[b"org.keepassxc.KeePassXC"]).is_some()
+        && file_contains_any(binary, &[b"KPXC_CONFIG_LOCAL"]).is_some()
+        && file_contains_any(binary, &[b"localconfig"]).is_some()
+}
+
+fn libreoffice_bootstrap(target: &Target) -> Option<PathBuf> {
+    let name = target.resolved_binary.file_name()?.to_str()?;
+    if !["soffice", "soffice.exe", "soffice.com"]
+        .iter()
+        .any(|supported| name.eq_ignore_ascii_case(supported))
+    {
+        return None;
+    }
+    let locations = [
+        Some(target.exe_dir.join("bootstrap.ini")),
+        Some(target.exe_dir.join("bootstraprc")),
+        target
+            .bundle_root
+            .as_ref()
+            .map(|bundle| bundle.join("Contents/Resources/bootstraprc")),
+    ];
+    locations.into_iter().flatten().find(|path| {
+        read_limited_text(path, 4096).lines().any(|line| {
+            line.trim()
+                .strip_prefix("ProductKey=")
+                .is_some_and(|value| {
+                    matches!(
+                        value.split_whitespace().next(),
+                        Some("LibreOffice" | "LibreOfficeDev")
+                    )
+                })
+        })
+    })
+}
+
 fn find_marker_name(root_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     for root in root_dirs {
         let path = root.join(name);
@@ -886,9 +952,9 @@ fn env_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn os_env_map() -> BTreeMap<String, String> {
+fn os_env_map(target_os: &str) -> BTreeMap<String, String> {
     let mut map = env_map(&[("SEPARATELY_PROFILE_DIR", "{profile_dir}")]);
-    match os_key() {
+    match target_os {
         "windows" => {
             map.insert("APPDATA".into(), "{profile_dir}/appdata".into());
             map.insert("LOCALAPPDATA".into(), "{profile_dir}/localappdata".into());
@@ -923,8 +989,8 @@ fn os_env_map() -> BTreeMap<String, String> {
     map
 }
 
-fn with_os_env(mut env: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    env.extend(os_env_map());
+fn with_os_env(mut env: BTreeMap<String, String>, target_os: &str) -> BTreeMap<String, String> {
+    env.extend(os_env_map(target_os));
     env
 }
 
@@ -952,7 +1018,11 @@ fn apply_flags(strategies: &mut [CandidateStrategy], flags: &BTreeSet<String>) {
     }
 }
 
-fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<CandidateStrategy> {
+fn build_candidates(
+    framework: Framework,
+    flags: &BTreeSet<String>,
+    target_os: &str,
+) -> Vec<CandidateStrategy> {
     let mut out = Vec::new();
     match framework {
         Framework::VscodeFork => {
@@ -981,7 +1051,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 2,
                 name: "vscode_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -989,7 +1059,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1011,7 +1081,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 2,
                 name: "electron_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -1019,7 +1089,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1040,7 +1110,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 2,
                 name: "chromium_flags_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats: caveats.clone(),
             });
@@ -1048,7 +1118,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
@@ -1058,7 +1128,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 ("SEPARATELY_PROFILE_DIR", "{profile_dir}"),
                 ("WEBVIEW2_USER_DATA_FOLDER", "{profile_dir}"),
             ]);
-            let env = with_os_env(base_env);
+            let env = with_os_env(base_env, target_os);
             let caveats = vec!["HKCU\\Software registry state may be shared".to_string()];
             out.push(CandidateStrategy {
                 tier: 1,
@@ -1080,42 +1150,140 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: os_env_map(target_os),
                 window_stamp: false,
                 caveats,
             });
         }
         Framework::Gecko => {
-            let args = vec![
+            let mut args = vec![
                 "--profile".to_string(),
                 "{profile_dir}".to_string(),
                 "--no-remote".to_string(),
             ];
-            let base_env = env_map(&[("SEPARATELY_PROFILE_DIR", "{profile_dir}")]);
+            // --profile selects the browsing profile, not Gecko's application
+            // roots. Inherited MOZ_*_APP_DATA can otherwise send crash reports
+            // and global settings into a different Firefox installation.
+            let base_env = env_map(&[
+                ("SEPARATELY_PROFILE_DIR", "{profile_dir}"),
+                ("MOZ_APP_DATA", "{profile_dir}/firefox-roaming"),
+                ("MOZ_LOCAL_APP_DATA", "{profile_dir}/firefox-local"),
+                ("MOZ_NO_REMOTE", "1"),
+                // The Windows crash helper ignores MOZ_APP_DATA and writes a
+                // log under the real user profile; disable it for the probe.
+                ("MOZ_CRASHREPORTER_DISABLE", "1"),
+            ]);
             let caveats = vec!["Profile manager lockfile applies".to_string()];
+            let mut profile_caveats = caveats.clone();
+            if target_os == "windows" {
+                // Firefox's launcher would otherwise report a successful
+                // handoff as process exit before the browser closes. Ask it
+                // to wait; do not disable the launcher or relax liveness.
+                args.push("--wait-for-browser".into());
+                profile_caveats.push("Windows Gecko launcher waits for the browser process".into());
+            }
             out.push(CandidateStrategy {
                 tier: 1,
                 name: "gecko_profile".into(),
                 args: args.clone(),
                 env: base_env.clone(),
                 window_stamp: false,
-                caveats: caveats.clone(),
+                caveats: profile_caveats.clone(),
             });
             out.push(CandidateStrategy {
                 tier: 2,
                 name: "gecko_profile_plus_env_isolation".into(),
                 args,
-                env: with_os_env(base_env),
+                env: with_os_env(base_env.clone(), target_os),
                 window_stamp: false,
-                caveats: caveats.clone(),
+                caveats: profile_caveats.clone(),
             });
             out.push(CandidateStrategy {
                 tier: 3,
                 name: "os_isolation_only".into(),
                 args: vec![],
-                env: os_env_map(),
+                env: with_os_env(base_env, target_os),
                 window_stamp: false,
                 caveats,
+            });
+        }
+        Framework::TelegramDesktop => {
+            let args = vec!["-workdir".into(), "{profile_dir}".into()];
+            let mut env = env_map(&[("SEPARATELY_PROFILE_DIR", "{profile_dir}")]);
+            if target_os == "windows" {
+                // Preserve a separate data folder for embedded WebViews too.
+                env.insert(
+                    "WEBVIEW2_USER_DATA_FOLDER".into(),
+                    "{profile_dir}/webview2".into(),
+                );
+            }
+            let caveats = vec![
+                "Works only with verified native Telegram workdir binding; system services may still write outside it".into(),
+            ];
+            out.push(CandidateStrategy {
+                tier: 1,
+                name: "telegram_workdir".into(),
+                args: args.clone(),
+                env: env.clone(),
+                window_stamp: false,
+                caveats: caveats.clone(),
+            });
+            out.push(CandidateStrategy {
+                tier: 2,
+                name: "telegram_workdir_plus_env_isolation".into(),
+                args,
+                env: with_os_env(env, target_os),
+                window_stamp: false,
+                caveats,
+            });
+        }
+        Framework::LibreOffice => {
+            let mut env = os_env_map(target_os);
+            let mut caveats = vec![
+                "LibreOffice uses a dedicated file URL for its user profile; requires --verify"
+                    .into(),
+            ];
+            if target_os == "windows" {
+                // LibreOffice 26.8 asks the Windows shell to create its default
+                // Documents folder even with UserInstallation supplied (tdf#174139).
+                // Keep the process-local home in the existing owned profile. This
+                // is not a registry redirect and cannot override every configured
+                // Known Folder; the verify gate still catches writes elsewhere.
+                env.insert("USERPROFILE".into(), "{profile_dir}".into());
+                caveats.push(
+                    "Windows default Documents use a private process home; redirected Known Folders still require verification".into(),
+                );
+            }
+            out.push(CandidateStrategy {
+                tier: 2,
+                name: "libreoffice_profile_url_plus_env".into(),
+                args: vec![crate::profile_template::LIBREOFFICE_PROFILE_ARG.into()],
+                env,
+                window_stamp: false,
+                caveats,
+            });
+        }
+        Framework::KeePassXC => {
+            // Qt can locate roaming/local settings outside an overridden
+            // HOME on macOS. Bind both native paths explicitly. Private
+            // temp/cache directories also scope the single-instance lock
+            // and Linux's legacy local-settings migration.
+            out.push(CandidateStrategy {
+                tier: 2,
+                name: "keepassxc_profile_configs_plus_env".into(),
+                args: [
+                    "--config",
+                    "{profile_dir}/keepassxc.ini",
+                    "--localconfig",
+                    "{profile_dir}/keepassxc-local.ini",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+                env: os_env_map(target_os),
+                window_stamp: target_os == "windows",
+                caveats: vec![
+                    "Both KeePassXC settings files are profile-local; OS preferences and browser integration still require verification".into(),
+                ],
             });
         }
         Framework::Qt | Framework::Gtk | Framework::Unknown => {
@@ -1129,13 +1297,13 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 window_stamp: false,
                 caveats: vec!["Generic isolation strategy; requires --verify".into()],
             });
-            let env = with_os_env(base_env);
-            let (tier2_name, tier2_caveat) = if os_key() == "windows" {
+            let env = with_os_env(base_env, target_os);
+            let (tier2_name, tier2_caveat) = if target_os == "windows" {
                 (
                     "windows_appdata_env",
                     "APPDATA/LOCALAPPDATA isolation requires --verify",
                 )
-            } else if os_key() == "linux" {
+            } else if target_os == "linux" {
                 (
                     "bwrap_fake_home",
                     "HOME + XDG_* isolation requires --verify",
@@ -1154,7 +1322,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
                 window_stamp: false,
                 caveats: vec![tier2_caveat.into()],
             });
-            if os_key() == "windows" {
+            if target_os == "windows" {
                 out.push(CandidateStrategy {
                     tier: 3,
                     name: "os_isolation_with_stamp".into(),
@@ -1175,7 +1343,7 @@ fn build_candidates(framework: Framework, flags: &BTreeSet<String>) -> Vec<Candi
             }
         }
     }
-    if os_key() == "macos" {
+    if target_os == "macos" {
         for strategy in &mut out {
             strategy
                 .env
@@ -1250,9 +1418,24 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
         }
     }
 
-    let mut framework: Option<(Framework, Confidence)> = None;
+    let mut framework = if is_telegram_desktop(&target) {
+        matched.insert(target.resolved_binary.clone());
+        Some((Framework::TelegramDesktop, Confidence::High))
+    } else if is_keepassxc(&target) {
+        matched.insert(target.resolved_binary.clone());
+        Some((Framework::KeePassXC, Confidence::High))
+    } else {
+        libreoffice_bootstrap(&target).map(|bootstrap| {
+            matched.insert(bootstrap);
+            (Framework::LibreOffice, Confidence::High)
+        })
+    };
 
-    if let Some((path, text)) = find_product_json(&target.root_dirs) {
+    if let Some((path, text)) = framework
+        .is_none()
+        .then(|| find_product_json(&target.root_dirs))
+        .flatten()
+    {
         matched.insert(path);
         if let Some(proto) = json_string_field(&text, "urlProtocol") {
             if let Some(scheme) = normalize_scheme(&proto) {
@@ -1387,10 +1570,13 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
     }
 
     let (framework, confidence) = framework.unwrap_or((Framework::Unknown, Confidence::Low));
-    let requires_verify = confidence == Confidence::Low
+    let requires_verify = matches!(
+        framework,
+        Framework::LibreOffice | Framework::TelegramDesktop | Framework::KeePassXC
+    ) || confidence == Confidence::Low
         || flags.contains("app_sandbox")
         || flags.contains("appimage_fuse");
-    let candidate_strategies = build_candidates(framework, &flags);
+    let candidate_strategies = build_candidates(framework, &flags, os_key());
 
     Ok(ProbeFingerprint {
         resolved_binary: target.resolved_binary,
@@ -1403,4 +1589,80 @@ pub fn probe_path(input: &Path) -> Result<ProbeFingerprint, Failure> {
         warnings,
         requires_verify,
     })
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+
+    #[test]
+    fn only_windows_libreoffice_pins_documents_to_the_managed_profile() {
+        let flags = BTreeSet::new();
+        for os in ["windows", "linux", "macos"] {
+            let candidates = build_candidates(Framework::LibreOffice, &flags, os);
+            assert_eq!(candidates.len(), 1);
+            let candidate = &candidates[0];
+            assert_eq!(
+                candidate.args,
+                [crate::profile_template::LIBREOFFICE_PROFILE_ARG]
+            );
+            assert_eq!(
+                candidate.env.get("USERPROFILE").map(String::as_str),
+                (os == "windows").then_some("{profile_dir}"),
+                "{os} must not use the account's Documents directory for this recipe"
+            );
+            for framework in [
+                Framework::Gecko,
+                Framework::TelegramDesktop,
+                Framework::Electron,
+            ] {
+                // Only LibreOffice pins USERPROFILE directly to {profile_dir};
+                // other strategies may inherit os_env_map's profile home.
+                for candidate in build_candidates(framework, &flags, os) {
+                    let profile = candidate.env.get("USERPROFILE").map(String::as_str);
+                    assert!(
+                        profile.is_none_or(|value| value == "{profile_dir}/home"),
+                        "{os}: {framework:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_profile_bound_windows_gecko_candidates_keep_native_launcher_alive() {
+        let flags = BTreeSet::new();
+        for (os, windows) in [("windows", true), ("macos", false), ("linux", false)] {
+            let candidates = build_candidates(Framework::Gecko, &flags, os);
+            assert_eq!(candidates.len(), 3);
+            for candidate in &candidates[..2] {
+                let mut exact = vec!["--profile", "{profile_dir}", "--no-remote"];
+                if windows {
+                    exact.push("--wait-for-browser");
+                }
+                assert_eq!(candidate.args, exact, "{os}: {}", candidate.name);
+            }
+            assert!(candidates[2].args.is_empty(), "{os}");
+            assert!(
+                candidates[2].caveats.iter().all(|c| !c.contains("waits")),
+                "the fallback takes no launcher option: {os}"
+            );
+            for candidate in candidates {
+                assert_eq!(
+                    candidate.env["MOZ_APP_DATA"],
+                    "{profile_dir}/firefox-roaming"
+                );
+                assert_eq!(
+                    candidate.env["MOZ_LOCAL_APP_DATA"],
+                    "{profile_dir}/firefox-local"
+                );
+                assert_eq!(candidate.env["MOZ_NO_REMOTE"], "1");
+                assert_eq!(candidate.env["MOZ_CRASHREPORTER_DISABLE"], "1");
+            }
+            let electron = build_candidates(Framework::Electron, &flags, os);
+            assert!(electron
+                .iter()
+                .all(|c| !c.args.iter().any(|a| a == "--wait-for-browser")));
+        }
+    }
 }

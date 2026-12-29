@@ -79,13 +79,19 @@ fn main() {
         eprintln!("canary-app: --user-data-dir is not accepted");
         exit(2);
     }
+    let mock_gecko_launcher = env_flag("CANARY_GECKO_LAUNCHER");
     let no_write = flag(&args, "--no-write", "CANARY_NO_WRITE");
     let collapse_second = flag(&args, "--collapse-second", "CANARY_COLLAPSE_SECOND");
     let leak_home = arg(&args, "--leak-home").or_else(|| env_nonempty("CANARY_LEAK_HOME"));
     let dir = if ignore_user_data_dir || reject_user_data_dir {
         default_data_dir()
     } else {
-        match arg(&args, "--user-data-dir") {
+        let data_arg = if mock_gecko_launcher {
+            "--profile"
+        } else {
+            "--user-data-dir"
+        };
+        match arg(&args, data_arg) {
             Some(d) => PathBuf::from(d),
             None => {
                 eprintln!("canary-app: --user-data-dir <dir> is required");
@@ -93,6 +99,17 @@ fn main() {
             }
         }
     };
+
+    if env_flag("CANARY_REQUIRE_READY_TEMP") {
+        let marker = std::env::temp_dir().join(format!("canary-startup-{}", std::process::id()));
+        if let Err(error) = fs::write(&marker, b"temporary directory ready") {
+            eprintln!(
+                "canary-app: cannot write startup file {}: {error}",
+                marker.display()
+            );
+            exit(2);
+        }
+    }
 
     let mut collapse_lock: Option<PathBuf> = None;
     if collapse_second {
@@ -181,6 +198,14 @@ fn main() {
     if let Some(rel) = &leak_home {
         write_leak(rel);
     }
+    #[cfg(unix)]
+    if let Some(marker) = env_nonempty("CANARY_READONLY_PROBE_SUBDIR") {
+        use std::os::unix::fs::PermissionsExt;
+        let private = dir.join("cleanup-refusal");
+        fs::create_dir_all(&private).unwrap();
+        fs::write(private.join("owned-marker"), marker).unwrap();
+        fs::set_permissions(private, fs::Permissions::from_mode(0o500)).unwrap();
+    }
     println!(
         "READY pid={} token={token} settings={}",
         std::process::id(),
@@ -196,7 +221,9 @@ fn main() {
                 0
             }
         });
-    if hold > 0 {
+    // Model a launcher that exits zero on handoff, not a browser process
+    // that crashed. Only the explicit wait switch keeps the parent alive.
+    if hold > 0 && (!mock_gecko_launcher || args.iter().any(|arg| arg == "--wait-for-browser")) {
         std::thread::sleep(Duration::from_millis(hold));
     }
     if let Some(path) = &lock {
@@ -204,5 +231,9 @@ fn main() {
     }
     if let Some(path) = &collapse_lock {
         let _ = fs::remove_file(path);
+    }
+    if let Some(code) = env_nonempty("CANARY_EXIT_CODE").and_then(|v| v.trim().parse::<i32>().ok())
+    {
+        exit(code);
     }
 }

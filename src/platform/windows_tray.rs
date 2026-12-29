@@ -1,4 +1,4 @@
-use crate::tray::{execute_tray_action, tray_menu, TrayAction, TrayMenuItem};
+use crate::tray::{TrayAction, TrayFeedback, TrayMenuItem};
 use crate::Failure;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_CALLBACK: u32 = WM_APP + 1;
 static TRAY_BASE: OnceLock<PathBuf> = OnceLock::new();
+static TRAY_FEEDBACK: OnceLock<TrayFeedback> = OnceLock::new();
 
 fn unavailable(missing: impl Into<String>, fix: impl Into<String>) -> Failure {
     Failure::EnvUnsupported {
@@ -45,12 +46,6 @@ unsafe fn notify_icon_data(hwnd: HWND, icon: HICON) -> NOTIFYICONDATAW {
     nid
 }
 
-fn spawn_action(base: PathBuf, action: TrayAction) {
-    std::thread::spawn(move || {
-        let _ = execute_tray_action(&base, &action);
-    });
-}
-
 unsafe fn append_disabled(menu: HMENU, label: &str) {
     let text = HSTRING::from(label);
     let flags = MENU_ITEM_FLAGS(MF_STRING.0 | MF_GRAYED.0);
@@ -65,7 +60,8 @@ unsafe fn show_menu(hwnd: HWND) {
         return;
     };
     let mut actions: Vec<TrayAction> = Vec::new();
-    match tray_menu(&base) {
+    let feedback = TRAY_FEEDBACK.get_or_init(TrayFeedback::default);
+    match feedback.menu(&base) {
         Ok(tray) => {
             for item in tray.items {
                 match item {
@@ -114,7 +110,7 @@ unsafe fn show_menu(hwnd: HWND) {
         return;
     }
     if let Some(action) = actions.get(selected - 1).cloned() {
-        spawn_action(base, action);
+        feedback.dispatch(base, action);
     }
 }
 

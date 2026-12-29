@@ -335,7 +335,9 @@ frictionless community recipe contribution workflow.
 3. Update `README.md`, `ROADMAP.md`, and `separately docs-gen` (the site
    mentions `separately probe` for unlisted apps; `docs-gen --check` passes).
 4. Verify stripped binary size across all four release targets stays under
-   the 10 MB gate (target under 1.5 MB).
+   the 10 MB gate (release profile `lto = "thin"`, `strip = true`,
+   `codegen-units = 1`; design target under 1.5 MB per target triple; measured
+   sizes are reported per target in the release matrix with build/conditions).
 
 **How to test:** `ci.yml` (4/4), `e2e.yml` (3/3 including the real VS Code
 probe `--verify`), and `separately docs-gen --check`; `release.yml` rehearsal

@@ -1,10 +1,11 @@
 use crate::{
-    add_profile, builtin_recipes, launch_profile, load_store, locked_pids, profile_dir,
-    remove_profile, Failure, RunOptions, Status,
+    add_profile, config_link, config_unlink, launch_profile, load_store, profile_dir,
+    profile_is_running, recipes::all_recipes, remove_profile, Failure, RunOptions, Status,
 };
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// One action the tray can take. Every action maps to the same core function
 /// the CLI uses, never to a second launch or store implementation.
@@ -54,6 +55,11 @@ pub fn disk_usage(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if !fs::symlink_metadata(&dir)
+            .is_ok_and(|md| md.is_dir() && !config_unlink::redirected(&md))
+        {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -61,7 +67,7 @@ pub fn disk_usage(path: &Path) -> u64 {
             let Ok(md) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if md.file_type().is_symlink() {
+            if config_unlink::redirected(&md) {
                 continue;
             }
             if md.is_dir() {
@@ -74,21 +80,27 @@ pub fn disk_usage(path: &Path) -> u64 {
     total
 }
 
-fn next_profile_slug(existing: &BTreeSet<(String, String)>, app: &str) -> String {
-    let taken = |name: &str| existing.contains(&(app.to_string(), name.to_string()));
-    for candidate in ["work", "home"] {
-        if !taken(candidate) {
-            return candidate.to_string();
+fn next_profile_slug(
+    base: &Path,
+    existing: &BTreeSet<(String, String)>,
+    app: &str,
+) -> Result<String, Failure> {
+    // Catalog removal without purge intentionally retains the old folder.
+    // Quick Create must not repeatedly offer that occupied name or touch it.
+    let candidates = ["work".to_owned(), "home".to_owned()]
+        .into_iter()
+        .chain((2..=u32::MAX).map(|n| format!("profile-{n}")));
+    for candidate in candidates {
+        if !existing.contains(&(app.to_owned(), candidate.clone()))
+            && config_unlink::inspect(base, &profile_dir(base, app, &candidate))?.is_none()
+        {
+            return Ok(candidate);
         }
     }
-    let mut n = 2u32;
-    loop {
-        let candidate = format!("profile-{n}");
-        if !taken(&candidate) {
-            return candidate;
-        }
-        n += 1;
-    }
+    Err(config_unlink::refuse(
+        &base.join("profiles").join(app),
+        "no available profile names",
+    ))
 }
 
 /// The current tray menu: every profile with its disk usage and live state,
@@ -96,22 +108,47 @@ fn next_profile_slug(existing: &BTreeSet<(String, String)>, app: &str) -> String
 /// this exact model, so all three platforms expose the same actions.
 pub fn tray_menu(base: &Path) -> Result<TrayMenu, Failure> {
     let entries = load_store(base)?;
-    let recipes = builtin_recipes();
+    let recipes = all_recipes()?;
     let mut items = vec![TrayMenuItem::Header("Separately".into())];
     if entries.is_empty() {
         items.push(TrayMenuItem::Header("No profiles yet".into()));
     }
     for (app_id, profile) in entries.keys() {
-        let app_name = recipes
-            .iter()
-            .find(|r| r.id == *app_id)
-            .map(|r| r.name.clone())
-            .unwrap_or_else(|| app_id.clone());
-        let running = !locked_pids(base, app_id, profile).is_empty();
-        let usage = format_bytes(disk_usage(&profile_dir(base, app_id, profile)));
-        let state = if running { "running" } else { "stopped" };
+        let recipe = recipes.iter().find(|r| r.id == *app_id);
+        let app_name = recipe.map_or(app_id.as_str(), |r| r.name.as_str());
+        let runnable = recipe.is_some_and(|r| r.status != Status::Unsupported);
+        let dir = profile_dir(base, app_id, profile);
+        let (known, present) = match config_unlink::inspect(base, &dir) {
+            Ok(Some(md)) if md.is_dir() && !config_unlink::redirected(&md) => (true, true),
+            Ok(None) => (true, false),
+            _ => (false, false),
+        };
+        let activity = if present {
+            profile_is_running(base, app_id, profile).ok()
+        } else {
+            Some(false)
+        };
+        let ready = present && config_link::verify_data_directory(base, &dir.join("data")).is_ok();
+        let usage = if present {
+            format_bytes(disk_usage(&dir))
+        } else {
+            "—".into()
+        };
+        let state = match (known, present, ready, activity) {
+            (_, _, _, Some(true)) => "running",
+            (false, _, _, _) => "folder unavailable",
+            (true, false, _, _) => "folder missing",
+            (true, true, false, _) => "data folder unavailable",
+            (_, _, _, None) => "activity unavailable",
+            _ => "stopped",
+        };
+        let recipe_status = if runnable {
+            ""
+        } else {
+            " (recipe unavailable)"
+        };
         items.push(TrayMenuItem::Header(format!(
-            "{app_name} / {profile} - {usage} - {state}"
+            "{app_name} / {profile} - {usage} - {state}{recipe_status}"
         )));
         items.push(TrayMenuItem::Action {
             label: format!("Launch {app_name} ({profile})"),
@@ -119,7 +156,7 @@ pub fn tray_menu(base: &Path) -> Result<TrayMenu, Failure> {
                 app: app_id.clone(),
                 profile: profile.clone(),
             },
-            enabled: !running,
+            enabled: runnable && ready && activity == Some(false),
         });
         items.push(TrayMenuItem::Action {
             label: format!("Purge {app_name} ({profile})"),
@@ -127,14 +164,20 @@ pub fn tray_menu(base: &Path) -> Result<TrayMenu, Failure> {
                 app: app_id.clone(),
                 profile: profile.clone(),
             },
-            enabled: !running,
+            enabled: recipe.is_some() && known && activity == Some(false),
         });
     }
     items.push(TrayMenuItem::Separator);
     items.push(TrayMenuItem::Header("Create profile".into()));
     let existing: BTreeSet<(String, String)> = entries.keys().cloned().collect();
     for recipe in recipes.iter().filter(|r| r.status != Status::Unsupported) {
-        let profile = next_profile_slug(&existing, &recipe.id);
+        let Ok(profile) = next_profile_slug(base, &existing, &recipe.id) else {
+            items.push(TrayMenuItem::Header(format!(
+                "Cannot create {} profile (folder unavailable)",
+                recipe.name
+            )));
+            continue;
+        };
         items.push(TrayMenuItem::Action {
             label: format!("Create {} profile '{profile}'", recipe.name),
             action: TrayAction::Create {
@@ -156,7 +199,15 @@ pub fn execute_tray_action_with(
 ) -> Result<(), Failure> {
     match action {
         TrayAction::Launch { app, profile } => {
-            launch_profile(base, app, profile, opts, notify).map(|_| ())
+            let status = launch_profile(base, app, profile, opts, notify)?;
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(Failure::EnvUnsupported {
+                    missing: format!("{app}/{profile} exited with status {status}"),
+                    fix: "run this profile from a terminal to see the app's output".into(),
+                })
+            }
         }
         TrayAction::Purge { app, profile } => remove_profile(base, app, profile, true),
         TrayAction::Create { app, profile } => {
@@ -169,6 +220,96 @@ pub fn execute_tray_action_with(
 pub fn execute_tray_action(base: &Path, action: &TrayAction) -> Result<(), Failure> {
     let mut no_warning = |_line: &str| {};
     execute_tray_action_with(base, action, &RunOptions::default(), &mut no_warning)
+}
+
+/// Session-local feedback shared by the native menu and its background workers.
+#[derive(Clone, Default)]
+pub(crate) struct TrayFeedback {
+    state: Arc<Mutex<FeedbackState>>,
+}
+
+#[derive(Default)]
+struct FeedbackState {
+    latest: Option<Arc<()>>,
+    error: Option<String>,
+}
+
+impl TrayFeedback {
+    fn lock(&self) -> MutexGuard<'_, FeedbackState> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(crate) fn begin(&self) -> Arc<()> {
+        let ticket = Arc::new(());
+        let mut state = self.lock();
+        state.latest = Some(ticket.clone());
+        state.error = None;
+        ticket
+    }
+
+    pub(crate) fn complete(
+        &self,
+        ticket: &Arc<()>,
+        action: &TrayAction,
+        result: Result<(), Failure>,
+    ) {
+        let mut state = self.lock();
+        if !state
+            .latest
+            .as_ref()
+            .is_some_and(|latest| Arc::ptr_eq(latest, ticket))
+        {
+            return;
+        }
+        state.error = result.err().map(|failure| {
+            let (verb, app, profile) = match action {
+                TrayAction::Launch { app, profile } => ("Launch", app, profile),
+                TrayAction::Purge { app, profile } => ("Purge", app, profile),
+                TrayAction::Create { app, profile } => ("Create", app, profile),
+            };
+            let detail = failure.to_string();
+            let detail = detail
+                .chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect::<String>();
+            let mut chars = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some((offset, _)) = chars.char_indices().nth(105) {
+                chars.truncate(offset);
+                chars.push('…');
+            }
+            format!("{verb} {app}/{profile} failed: {chars}")
+        });
+    }
+
+    pub(crate) fn menu(&self, base: &Path) -> Result<TrayMenu, Failure> {
+        let mut menu = tray_menu(base)?;
+        if let Some(error) = self.lock().error.clone() {
+            menu.items.insert(1, TrayMenuItem::Header(error));
+        }
+        Ok(menu)
+    }
+
+    pub(crate) fn dispatch(&self, base: PathBuf, action: TrayAction) {
+        let ticket = self.begin();
+        let worker_ticket = ticket.clone();
+        let worker_action = action.clone();
+        let feedback = self.clone();
+        // Assign tickets before spawning so an older worker cannot overwrite
+        // the result for a newer click when its app exits later.
+        if let Err(err) = std::thread::Builder::new().spawn(move || {
+            let result = execute_tray_action(&base, &worker_action);
+            feedback.complete(&worker_ticket, &worker_action, result);
+        }) {
+            self.complete(
+                &ticket,
+                &action,
+                Err(Failure::EnvUnsupported {
+                    missing: format!("could not start the tray action: {err}"),
+                    fix: "close other unused applications and try again".into(),
+                }),
+            );
+        }
+    }
 }
 
 /// Starts the native tray on the current OS. It blocks until Quit is chosen

@@ -40,9 +40,38 @@ independently versioned compilers or compression tools.
 The release workflow checks the exact Linux candidates before upload: inventory,
 license and instructions, package name/version/architecture, executable bytes,
 and an unpacked CLI profile lifecycle in a temporary home (`list`, `add`,
-`plan`, `run --dry-run`, `remove --purge`). No system package is installed
+`plan`, `run --dry-run`, moved-binary `wrapper-refresh`, `remove --purge`).
+Refresh must keep the menu ID and profile data. No system package is installed
 and no vendor app or account is opened. This does not replace the physical
 checks below or prove packaging on Windows/macOS.
+
+The pull-request **Package lifecycle** workflow separately builds exact
+unpublished v0.3.1 .deb and tar.gz archives. Its Linux lane rejects a changed
+checksum, then installs the verified .deb into a fresh alternate `dpkg` root
+using a private database seeded only with the host's actual runtime dependency
+versions. No dependency checks are forced or host database modified. Package
+ownership is exercised in a local user namespace or the disposable hosted
+runner's alternate root; the packaged app itself always launches without
+elevation. An image without dpkg status can use exact public runtime packages
+only if their libraries byte-match what the native loader uses. It launches two canary
+profiles from the installed CLI, reopens both through their real GIO desktop
+entries, purges the package, reinstalls the same bytes, and confirms the same
+profiles still reopen. The receipt keeps the source SHA and archive/binary
+checksums. This is not a system package install, distribution-upgrade test,
+desktop-shell pinning test, or vendor login.
+
+The same job has a separate **v0.3.0 to v0.3.1 in-place upgrade** receipt.
+It checks the published v0.3.0 release archive against its pinned GitHub
+release SHA-256 and independently checks the release checksum file. It opens
+two profiles from the old binary and original GIO launchers, upgrades the
+same package database without removing the old package first, and reopens
+both original launchers from the original store. It then exercises
+`wrapper-refresh` so the refreshed launchers reopen the intended store even
+with the wrong ambient store and recipes. Legacy profiles need no data or
+config migration: refresh creates only the missing PNG from the recorded
+badge, and the existing legacy launcher, SVG, catalog, and profile settings
+stay unchanged. The receipt then covers package
+purge and reinstall, plus a second successful reopen of both profiles.
 
 ## 1. Pre-tag: 10-minute physical acceptance matrix
 
@@ -71,11 +100,34 @@ buttons/icons, and that closing one profile leaves the other running.
 Also confirm on Windows:
 
 - `separately --version`, `separately list`, and `separately doctor` exit `0`.
-- A `.lnk` shortcut created by `add` has `Separately.<app>.<profile>` as its
-  `PKEY_AppUserModel_ID` and `HKCU\Software\Classes\AppUserModelId\Separately.<app>.<profile>`
+- A `.lnk` shortcut created by `add` has its store-bound `Separately.StoreV1.<app>.<profile>.<store-id>` as its
+  `PKEY_AppUserModel_ID` and `HKCU\Software\Classes\AppUserModelId\<recorded-id>`
   contains `DisplayName` and `IconUri`; `remove --purge` deletes the key.
 - `separately run <app> work --stamp-windows` with `canary-app` exits cleanly
   and `remove --purge` removes the profile dir, shortcut and registry key.
+
+### Unpublished Windows package lifecycle in CI
+
+The Windows lane of the Package lifecycle workflow builds a v0.3.1 ZIP from the exact
+pull-request head, using the same packaging script as the release job. It
+uses the rendered Scoop manifest and a runner-local HTTP server, verifies
+the installed executable against the ZIP, launches two canary profiles and
+reopens both native shortcuts, then verifies Scoop uninstall removes the
+binary and shims but preserves the catalog and both profiles' bytes.
+
+A second Windows pass upgrades the checksum-pinned, published v0.3.0 ZIP
+using ordinary `scoop update` against a disposable local manifest. It requires
+Scoop to reject a deliberately modified candidate without changing the active
+v0.3.0 package or either profile. After the real upgrade it removes the old
+version with `scoop cleanup` and reopens both original Windows shortcuts using
+only the candidate binary. Uninstall must still retain the catalog and both
+profiles. The exact `windows-package-upgrade.json` is a separate gate; a fresh
+install receipt cannot substitute for it.
+
+The run uploads the unpublished ZIP, checksum and stage receipt. It tests
+the Scoop user-scope installation only, not WinGet, SmartScreen, real vendor
+logins, physical taskbars, or a GitHub Release. Require a completed receipt
+with `verified: true` for the exact source SHA before counting it as a pass.
 
 ### Windows release binary and tray
 
@@ -89,7 +141,9 @@ app versions, prompt/result, and evidence in the Windows 11 record described in
   launched after the documented prompt.
 - Start `separately tray`, wait five seconds, and record `WorkingSet64` and
   `PrivateMemorySize64` in MB. The idle working set must remain below 30 MB.
-  Repeat this measurement with the extracted release binary.
+  Repeat this measurement with the extracted release binary and label every
+  figure with the binary build/version, target triple (for example
+  `x86_64-pc-windows-msvc`), OS build, launch delay, and test conditions.
 - Verify the tray menu opens and dismisses on outside click; Create, Launch,
   Purge, and Quit work; and running/stopped state and profile disk usage update.
 - Exercise VS Code profile pin/relaunch, separate settings persistence, link/diff,
@@ -122,11 +176,15 @@ Also confirm on Linux:
 
 ### macOS (optional smoke, complements CI)
 
-On a Mac, run `separately add cursor work`, open
-`~/Applications/Separately/Cursor (work).app`, sign in to a second account, and
-confirm two Dock icons; run `separately remove cursor work` and confirm the
-wrapper is removed. Check a Mac App Store build (with
-`Contents/_MASReceipt/receipt`) is refused with exit `20`.
+On a Mac, run `separately add cursor work` and open the wrapper reported by
+`separately plan cursor work --json`. Sign in to a second account and confirm
+two Dock icons. Close it, then use `separately wrapper-refresh cursor work`
+from a moved CLI and reopen the same registered wrapper. Check that it still
+opens the existing account and that removing the profile removes only its
+registered wrapper. For a legacy profile, verify refresh returned a new
+wrapper without removing the old one; replace any old pinned shortcut by
+hand. Check a Mac App Store build (with `Contents/_MASReceipt/receipt`) is
+refused with exit `20`.
 
 ### macOS MSIX note
 

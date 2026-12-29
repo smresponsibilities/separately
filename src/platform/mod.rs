@@ -7,13 +7,21 @@ use std::thread::JoinHandle;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod linux_session;
+#[cfg(target_os = "linux")]
 mod linux_tray;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_resolver;
 #[cfg(target_os = "macos")]
 mod macos_tray;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_wrapper;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_identity;
 #[cfg(target_os = "windows")]
 mod windows_tray;
 
@@ -34,28 +42,52 @@ pub fn resolve(recipe: &Recipe) -> (Option<PathBuf>, Vec<PathBuf>) {
     host::resolve(recipe)
 }
 
-/// Where the macOS wrapper `.app` for this profile lives.
-#[cfg(target_os = "macos")]
-pub fn launcher_path(dir: &Path, recipe: &Recipe, profile: &str) -> PathBuf {
-    host::launcher_path(dir, recipe, profile)
+/// The verified native launcher registered for this profile.
+pub fn launcher_path(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<PathBuf> {
+    host::launcher_path(base, dir, app, profile)
 }
 
-pub fn write_launcher(
+#[cfg(target_os = "macos")]
+pub fn refresh_wrapper(
+    base: &Path,
     dir: &Path,
     recipe: &Recipe,
     profile: &str,
-    icon: &Path,
-) -> std::io::Result<PathBuf> {
-    host::write_launcher(dir, recipe, profile, icon)
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    host::refresh_wrapper(base, dir, recipe, profile, badge)
 }
 
-pub fn remove_launcher(dir: &Path, recipe: &Recipe, profile: &str) {
-    host::remove_launcher(dir, recipe, profile);
+#[cfg(target_os = "linux")]
+pub fn refresh_menu(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+    badge: [u8; 3],
+) -> Result<PathBuf, Failure> {
+    host::refresh_menu(base, dir, recipe, profile, badge)
 }
 
-/// Post-commit registration (an AppUserModelId key on Windows).
-pub fn after_commit(dir: &Path, recipe: &Recipe, profile: &str) -> Result<(), Failure> {
-    host::after_commit(dir, recipe, profile)
+#[cfg(target_os = "windows")]
+pub fn registered_app_id(base: &Path, dir: &Path, app: &str, profile: &str) -> Option<String> {
+    host::registered_app_id(base, dir, app, profile)
+}
+pub fn remove_launcher(base: &Path, dir: &Path, app: &str, profile: &str) {
+    host::remove_launcher(base, dir, app, profile);
+}
+
+/// Exact native targets a purge/dry-run would touch, without mutating them.
+pub fn removal_preview(base: &Path, dir: &Path, app: &str, profile: &str) -> Vec<String> {
+    host::removal_preview(base, dir, app, profile)
+}
+pub fn after_commit(
+    base: &Path,
+    dir: &Path,
+    recipe: &Recipe,
+    profile: &str,
+) -> Result<(), Failure> {
+    host::after_commit(base, dir, recipe, profile)
 }
 
 /// The platform's own refusal (a Mac App Store sandboxed bundle).
@@ -83,8 +115,24 @@ pub fn bwrap_plan(
     child_args: Vec<String>,
     extra_binds: Vec<PathBuf>,
     env: Vec<(String, String)>,
-) -> Vec<String> {
+) -> (Vec<String>, Option<usize>) {
     host::bwrap_plan(recipe, data_dir, home, exe, child_args, extra_binds, env)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{find_executable_on_path, start_private_dbus_proxy, verified_bwrap};
+#[cfg(target_os = "linux")]
+pub(crate) use linux_session::{
+    desktop_worker_running, desktop_worker_status, lend_desktop_worker_lease, pid_is_alive,
+    prepare_desktop_group, wait_for_desktop_group,
+};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn verified_bwrap() -> Result<PathBuf, Failure> {
+    Err(Failure::EnvUnsupported {
+        missing: "--sandbox needs bubblewrap, which is Linux-only".into(),
+        fix: "run without --sandbox on macOS and Windows".into(),
+    })
 }
 
 #[cfg(target_os = "linux")]

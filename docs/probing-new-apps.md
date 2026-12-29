@@ -4,7 +4,9 @@
 guessing: it fingerprints the framework read-only, then can verify candidate
 isolation strategies empirically inside a sterile decoy home before a recipe is
 used for a real login. Every step is local, dependency-free, and leaves the
-host's real `$HOME` / `%APPDATA%` untouched.
+host's real `$HOME` / `%APPDATA%` untouched. `probe --verify` reports
+observable decoy-home leaks for the tested launch; it is not a security
+certification.
 
 ## Step-by-step
 
@@ -53,7 +55,8 @@ host's real `$HOME` / `%APPDATA%` untouched.
    under `<config_dir>/separately/recipes/<id>.yaml` (override with
    `SEPARATELY_RECIPES_DIR`) and are picked up by `add`, `run`, `plan`,
    `list-recipes`, and `doctor`. Invalid local recipes fail closed with exit
-   `12 INVALID_INPUT`.
+   `12 INVALID_INPUT`. An existing output is never overwritten. Choose a new
+   filename for a fresh draft, then review it before replacing your recipe.
 
 4. **Capture a structured report and diagnostics.**
 
@@ -67,6 +70,11 @@ host's real `$HOME` / `%APPDATA%` untouched.
    failure (OS version, binary path and SHA-256 prefix, fingerprint, every
    candidate attempt with duration, exit verdict, `leaked_paths`, `os_checks`,
    `warnings`, emitted YAML when passed, and a remediation hint when failed).
+   Recipe and report outputs must be different new files. The probe checks
+   for existing files before running the app, and publication still refuses a
+   destination claimed during the probe. Output is published atomically on
+   filesystems that support same-directory hard links; otherwise choose a
+   different output directory.
    File contents are never serialized, the host home prefix is redacted to
    `<HOME>`, and environment values whose names match `TOKEN`, `KEY`, `SECRET`,
    or `PASS` are scrubbed. `--progress-json` streams newline-delimited JSON
@@ -80,8 +88,9 @@ host's real `$HOME` / `%APPDATA%` untouched.
 | Code | Class | Meaning during probing |
 | --- | --- | --- |
 | `0` | Success | Fingerprint or verification finished; recipe printed/written when requested |
+| `2` | `USAGE` | Unknown or duplicate probe option, missing/empty option value, or unexpected positional argument |
 | `11` | `ENV_UNSUPPORTED` | Missing prerequisites, including headless Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` (hint includes `xvfb-run`) |
-| `12` | `INVALID_INPUT` | Invalid `--id`, `--timeout`, emitted recipe, or local recipe YAML |
+| `12` | `INVALID_INPUT` | Invalid `--id` or `--timeout` value, emitted recipe, or local recipe YAML |
 | `20` | `APP_UNSUPPORTED` | Blocked container: Mac App Store bundle or Flatpak/Snap path/wrapper |
 | `22` | `PROBE_LEAK_DETECTED` | The app created or modified files in `decoy_home` outside `{profile_dir}` (or a bwrap sentinel was readable / cfprefsd wrote outside the decoy). Output prints `LEAKED PATHS (outside profile_dir):` with every relative path and byte size |
 | `23` | `PROBE_SINGLE_INSTANCE_COLLAPSE` | The second concurrent instance exited early while the first stayed alive, e.g. a global single-instance lock |
@@ -106,6 +115,44 @@ flag override to the recipe so the app writes inside `{profile_dir}`:
 Re-run `separately probe <path> --verify --try-strategies --write` until the
 ladder reports the first full pass.
 
+LibreOffice's native launcher can be recognized from the adjacent product
+bootstrap file. Its candidate uses
+[`-env:UserInstallation`](https://help.libreoffice.org/latest/en-US/text/shared/guide/start_parameters.html)
+with `{profile_dir_uri}`, the local profile converted to a percent-escaped
+file URL. This avoids falling back to LibreOffice's shared preferences folder.
+On Windows, LibreOffice also initializes its default Documents folder during
+startup ([tdf#174139](https://bugs.documentfoundation.org/show_bug.cgi?id=174139)).
+The candidate gives only that process a profile-owned `USERPROFILE`. It does not
+rewrite Windows Known Folder settings or act as an OS sandbox. A successful
+probe on a default Windows account does not certify a custom Documents redirect.
+Portable/unknown launchers are not inferred from the filename alone, and no
+recipe is marked verified from the fingerprint. Keep `--verify` enabled and
+check the host-write report on the platform where you will use it.
+
+Firefox's browsing profile and application data are separate. Gecko candidates
+replace inherited `MOZ_APP_DATA` and `MOZ_LOCAL_APP_DATA` with profile-owned
+paths and set `MOZ_NO_REMOTE=1` alongside `--profile {profile_dir} --no-remote`,
+including when the browser has a separate `--profile` argument, so a Windows
+launcher does not collapse the second probe instance into the first. The
+candidates also set `MOZ_CRASHREPORTER_DISABLE=1` so the crash helper does not
+write outside the profile: the
+[Firefox 162.0.2 crash helper](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_2_RELEASE/toolkit/crashreporter/crash_helper_server/src/logging/env.rs)
+explicitly ignores `MOZ_APP_DATA` on Windows. A system-scheduled background
+agent can still run outside the launch environment and write under the real
+user profile. Keep the Windows host-write gate enabled and treat those paths as
+unverified, not exclusions.
+
+On Linux, the built-in Telegram launcher also starts the process from its
+managed profile directory. Generated Telegram recipes keep the same behavior.
+The probe checks the native work-directory capability before generic WebView2
+and verifies two live instances, since the native socket is keyed by working
+directory, not the embedded webview's data folder. Starting inside the private
+profile is still distinct from `-workdir`: the upstream
+[legacy migration](https://github.com/telegramdesktop/tdesktop/blob/v7.5.4/Telegram/SourceFiles/logs.cpp)
+can otherwise import and remove old files from the directory where the launch
+command was invoked. Use explicit file paths if a custom launcher passes files
+to Telegram. This is not a Windows host-write guarantee.
+
 ## Community recipe PR flow
 
 1. Run the probe and write the draft recipe (and keep the report):
@@ -127,3 +174,15 @@ ladder reports the first full pass.
 5. Open a pull request with the recipe, readiness/evidence notes, and any
    caveats discovered by the probe. Run `separately docs-gen` so the
    compatibility matrix and app pages stay in sync.
+
+
+### KeePassXC settings
+
+The native KeePassXC strategy requires both `--config` and `--localconfig`,
+with separate paths inside the profile. Overriding `HOME` alone does not
+reliably move Qt's application-support and cache paths on macOS. The strategy
+also gives each profile private temporary paths and, on Linux, a private
+cache path so KeePassXC does not use an existing profile's legacy cache during
+startup. It does not import or move an existing vault. As with other emitted
+recipes, this remains untested until verified; a successful probe does not
+override the host-write checks.

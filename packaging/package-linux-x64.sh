@@ -16,6 +16,7 @@ fi
 export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 umask 022
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
+depends="$(bash "$here/linux-x64-depends.sh" "$binary")"
 mkdir -p -- "$output"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
@@ -38,6 +39,7 @@ Version: ${version}
 Section: utils
 Priority: optional
 Architecture: amd64
+Depends: ${depends}
 Maintainer: Shivam Mahajan <116661430+smresponsibilities@users.noreply.github.com>
 Homepage: https://shivammahajan.com/separately/
 Description: Run the same desktop app twice with separate logins.

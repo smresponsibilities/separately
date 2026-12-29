@@ -6,11 +6,9 @@ on:
       run_id:
         description: "Release rehearsal run id to verify"
         required: true
-        default: "51696334119"
       version:
         description: "Release version in the rehearsal bundle"
         required: true
-        default: "0.3.0"
 
 permissions:
   actions: read
@@ -107,7 +105,7 @@ jobs:
           $ws = [math]::Round($proc.WorkingSet64 / 1MB, 2)
           $priv = [math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
           $explorer = @(Get-Process explorer -ErrorAction SilentlyContinue).Count
-          Write-Host "Tray 5s idle: WorkingSet=$ws MB, Private=$priv MB, explorer processes=$explorer"
+          Write-Host "Tray 5s idle (separately $ver release x86_64-pc-windows-msvc, windows-latest $osLine): WorkingSet=$ws MB, Private=$priv MB, explorer processes=$explorer"
           if ($ws -ge 30) { throw "tray WorkingSet $ws MB is not under 30 MB" }
           Stop-Process -Id $tray.Id -Force
 
@@ -121,9 +119,11 @@ jobs:
           $profileData = Join-Path $homeDir 'profiles\vscode\work\data'
           $lnk = Join-Path $homeDir 'profiles\vscode\work\vscode-work.lnk'
           if (-not (Test-Path $lnk)) { throw "missing generated .lnk: $lnk" }
-          $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\Separately.vscode.work'
+          $aumid = Get-Content -Raw (Join-Path $homeDir 'profiles\vscode\work\windows-aumid.txt')
+          if ($aumid -notmatch '^Separately\.StoreV1\.vscode\.work\.[0-9a-f]{16}$') { throw "no owned AppUserModelId receipt" }
+          $aumidKey = "HKCU:\Software\Classes\AppUserModelId\$aumid"
           $key = Get-ItemProperty $aumidKey
-          if ($key.DisplayName -ne 'VS Code (work)' -or -not $key.IconUri.EndsWith('icon.ico')) {
+          if ($key.DisplayName -ne 'VS Code (work)' -or -not $key.IconUri.EndsWith('icon.ico') -or -not $key.SeparatelyOwnerV1) {
             throw "unexpected AppUserModelId registration"
           }
 
@@ -164,9 +164,9 @@ jobs:
           - Date / OS: $dateLine | $osLine
           - Bundle: run ${{ inputs.run_id }} version $env:RELEASE_VERSION; SHA256SUMS.txt verified ($($sums.Count) assets); SBOM $($sbom.bomFormat) $($sbom.specVersion)
           - Windows zip SHA-256: $winHash
-          - SmartScreen / MOTW: Zone.Identifier set on separately.exe; non-interactive runner executed without SmartScreen prompt; Authenticode $($sig.Status) (disclosed unsigned v0.3.0)
+          - SmartScreen / MOTW: Zone.Identifier set on separately.exe; non-interactive runner executed without SmartScreen prompt; Authenticode $($sig.Status) (disclosed unsigned release)
           - Binary: $ver
-          - Tray 5s idle: WorkingSet $ws MB, Private $priv MB (gate < 30 MB: PASS); explorer processes $explorer
+          - Tray 5s idle (separately $ver release x86_64-pc-windows-msvc, windows-latest runner, $osLine): WorkingSet $ws MB, Private $priv MB (gate < 30 MB: PASS); explorer processes $explorer
           - Release binary VS Code lifecycle: add/launch .lnk + AppUserModelId registration pass, link+diff linked, atomic-save diverged, purge clean and shared source untouched
           "@
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

@@ -1,0 +1,205 @@
+name: Package lifecycle
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.*'
+      - 'src/**'
+      - 'recipes/**'
+      - 'fixtures/canary-app/**'
+      - 'packaging/**'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/workflows/windows-package-lifecycle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-lifecycle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-scoop:
+    name: Windows v0.3.1 Scoop package lifecycle
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PACKAGE_VERSION: '0.3.1'
+      SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      PACKAGE_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f # v0.6.0
+          path: .rehearsal/scoop
+          persist-credentials: false
+
+      - name: Build and checksum the unpublished release ZIP
+        shell: pwsh
+        run: |
+          ./packaging/stamp-rehearsal-version.ps1 -Version $env:PACKAGE_VERSION -SourceCommit $env:SOURCE_COMMIT
+          rustup show active-toolchain
+          rustup target add $env:PACKAGE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Windows MSVC target setup failed' }
+          cargo build --locked --release --target $env:PACKAGE_TARGET --bin separately
+          if ($LASTEXITCODE -ne 0) { throw 'Separately release build failed' }
+          cargo build --locked --release --target $env:PACKAGE_TARGET -p canary-app --bin canary-app
+          if ($LASTEXITCODE -ne 0) { throw 'Canary release build failed' }
+          $zip = ./packaging/package-windows-x64.ps1 -Version $env:PACKAGE_VERSION -Binary "target/$env:PACKAGE_TARGET/release/separately.exe" -OutputDirectory dist
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+      - name: Render the same release manifest for the loopback ZIP
+        shell: bash
+        run: |
+          # Only the Windows manifest is consumed in this one-platform rehearsal.
+          bash packaging/render.sh "$PACKAGE_VERSION" dist/SHA256SUMS.txt dist/manifests http://127.0.0.1:8123
+      - name: Install, reopen both profiles with native shortcuts, and uninstall
+        shell: pwsh
+        run: |
+          ./packaging/verify-windows-scoop-lifecycle.ps1 -Version $env:PACKAGE_VERSION -SourceCommit $env:SOURCE_COMMIT -ScoopRoot .rehearsal/scoop -Canary "target/$env:PACKAGE_TARGET/release/canary-app.exe" -Archive "dist/separately-v$env:PACKAGE_VERSION-$env:PACKAGE_TARGET.zip" -Manifest dist/manifests/scoop/separately.json -Receipt dist/windows-package-lifecycle.json
+      - name: Verify the published Windows baseline and update in place
+        shell: pwsh
+        run: |
+          $baseline = '0.3.0'
+          $asset = "separately-v$baseline-$env:PACKAGE_TARGET.zip"
+          $baselineHash = '36288f1d2bcd666c25d7d968e506e8e8d847c6dc95c8a3a601436664094ea322'
+          $sumsHash = '70f2f2354d551aacd6ffd430a8b8c4b8e5e0079a08cd488a2f1af544408a4cce'
+          $api = 'https://api.github.com/repos/smresponsibilities/separately/releases/assets'
+          $published = Join-Path $env:RUNNER_TEMP ('separately-v030-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $published | Out-Null
+          $zip = Join-Path $published $asset
+          $sums = Join-Path $published 'SHA256SUMS.txt'
+          try {
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 -H 'Accept: application/octet-stream' "$api/938140225" -o $zip
+            if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the published Windows ZIP' }
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 -H 'Accept: application/octet-stream' "$api/938140256" -o $sums
+            if ($LASTEXITCODE -ne 0) { throw 'Could not obtain the published checksum manifest' }
+            if ((Get-FileHash -LiteralPath $zip).Hash.ToLowerInvariant() -cne $baselineHash -or
+                (Get-FileHash -LiteralPath $sums).Hash.ToLowerInvariant() -cne $sumsHash -or
+                @(Get-Content -LiteralPath $sums | Where-Object { $_ -ceq "$baselineHash  $asset" }).Count -ne 1) {
+              throw 'Published release archive or checksum manifest does not match the pinned release digests'
+            }
+            bash packaging/render.sh $baseline ($sums.Replace('\', '/')) ($published.Replace('\', '/') + '/manifests') http://127.0.0.1:8123
+            if ($LASTEXITCODE -ne 0) { throw 'Could not render the published baseline manifest' }
+            $receipt = 'dist/windows-package-upgrade.json'
+            ./packaging/verify-windows-scoop-lifecycle.ps1 -Version $env:PACKAGE_VERSION -SourceCommit $env:SOURCE_COMMIT -ScoopRoot .rehearsal/scoop -Canary "target/$env:PACKAGE_TARGET/release/canary-app.exe" -Archive "dist/separately-v$env:PACKAGE_VERSION-$env:PACKAGE_TARGET.zip" -Manifest dist/manifests/scoop/separately.json -Receipt $receipt -BaselineVersion $baseline -BaselineArchive $zip -BaselineManifest "$published/manifests/scoop/separately.json" -BaselineSha256 $baselineHash
+            $r = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+            if ($r.verified -ne $true -or $r.sourceCommit -cne $env:SOURCE_COMMIT -or $r.baselineArchiveSha256 -cne $baselineHash -or
+                $r.servedArchiveSha256 -cne $r.packageSha256 -or $r.installedExecutableSha256 -cne $r.zipExecutableSha256 -or
+                ($r.baselineNativeShortcutsReopened -join ',') -cne 'work,home' -or ($r.nativeShortcutsReopened -join ',') -cne 'work,home' -or
+                $r.tamperedUpgradeRefusedBaselineRetained -ne $true -or $r.upgradedInPlacePreservedBothProfiles -ne $true -or
+                $r.originalShortcutsReopenedAfterOldVersionCleanup -ne $true -or $r.uninstallPreservedBothProfiles -ne $true) {
+              throw 'Windows upgrade receipt is incomplete or not bound to the exact binaries and source'
+            }
+          } finally { Remove-Item -LiteralPath $published -Recurse -Force }
+      - name: Preserve the exact rehearsal ZIP, checksum and receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-v0.3.1-package-lifecycle
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/manifests/scoop/separately.json
+            dist/windows-package-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-deb:
+    name: Linux v0.3.1 Debian package lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PACKAGE_VERSION: '0.3.1'
+      SEPARATELY_DEB_OWNERSHIP_MODE: hosted_alternate_root
+      SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      PACKAGE_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - name: Install native desktop launcher tool
+        shell: bash
+        run: |
+          command -v gio || { sudo apt-get update && sudo apt-get install -y libglib2.0-bin; }
+      - name: Build and checksum the unpublished Linux packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -File packaging/stamp-rehearsal-version.ps1 -Version "$PACKAGE_VERSION" -SourceCommit "$SOURCE_COMMIT"
+          rustup target add "$PACKAGE_TARGET"
+          cargo build --locked --release --target "$PACKAGE_TARGET" --workspace
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          binary="target/$PACKAGE_TARGET/release/separately"
+          bash packaging/package-linux-x64.sh "$PACKAGE_VERSION" "$binary" dist
+          bash packaging/verify-linux-x64.sh "$PACKAGE_VERSION" "$binary" dist
+          (cd dist && sha256sum -- *.deb *.tar.gz > SHA256SUMS.txt)
+      - name: Reject a changed archive before installing anything
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="separately-v$PACKAGE_VERSION-$PACKAGE_TARGET"
+          expected="$(awk -v archive="$base.deb" '$2 == archive {print $1}' dist/SHA256SUMS.txt)"
+          bad="$(mktemp -- "$RUNNER_TEMP/separately-checksum-mismatch.XXXXXX.deb")"
+          trap 'rm -f -- "$bad"' EXIT
+          cp -- "dist/$base.deb" "$bad"
+          printf 'intentional checksum mismatch\n' >> "$bad"
+          set +e
+          bash packaging/verify-linux-deb-lifecycle.sh "$PACKAGE_VERSION" "$SOURCE_COMMIT" "$bad" "$expected" \
+            "target/$PACKAGE_TARGET/release/separately" "target/$PACKAGE_TARGET/release/canary-app" dist/linux-deb-rejected.json
+          code=$?
+          set -e
+          test "$code" = 3
+          jq -e '.verified == false and .completed == []' dist/linux-deb-rejected.json
+      - name: Install, reopen both native profiles, purge and reinstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="separately-v$PACKAGE_VERSION-$PACKAGE_TARGET"
+          expected="$(awk -v archive="$base.deb" '$2 == archive {print $1}' dist/SHA256SUMS.txt)"
+          bash packaging/verify-linux-deb-lifecycle.sh "$PACKAGE_VERSION" "$SOURCE_COMMIT" "dist/$base.deb" "$expected" \
+            "target/$PACKAGE_TARGET/release/separately" "target/$PACKAGE_TARGET/release/canary-app" dist/linux-deb-lifecycle.json
+          jq -e --arg sha "$SOURCE_COMMIT" '.verified == true and .sourceCommit == $sha and .dependencyEvidence == "host_dpkg_status" and .completed == ["verified_archive","installed_exact_binary","ran_two_distinct_profiles","reopened_both_native_launchers","uninstalled_and_preserved_both","reinstalled_and_reopened_both","final_purge_preserved_both"]' dist/linux-deb-lifecycle.json
+      - name: Verify the published v0.3.0 baseline and upgrade in place
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="separately-v0.3.0-$PACKAGE_TARGET.deb"
+          baseline_dir="$(mktemp -d --tmpdir="$RUNNER_TEMP" separately-v030.XXXXXXXX)"
+          trap 'rm -rf -- "$baseline_dir"' EXIT
+          # Immutable public release identifiers and GitHub release digests.
+          baseline_sha=2d6c8f6cb781cb436e7658fcb01a7fb55e6998e0c8467eecd703f707911e9914
+          sums_sha=70f2f2354d551aacd6ffd430a8b8c4b8e5e0079a08cd488a2f1af544408a4cce
+          api=https://api.github.com/repos/smresponsibilities/separately/releases/assets
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 \
+            -H 'Accept: application/octet-stream' "$api/938140218" -o "$baseline_dir/$baseline"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 45 \
+            -H 'Accept: application/octet-stream' "$api/938140256" -o "$baseline_dir/SHA256SUMS.txt"
+          printf '%s  %s\n' "$baseline_sha" "$baseline_dir/$baseline" "$sums_sha" "$baseline_dir/SHA256SUMS.txt" | sha256sum -c -
+          test "$(awk -v archive="$baseline" '$2 == archive { print $1 }' "$baseline_dir/SHA256SUMS.txt")" = "$baseline_sha"
+          candidate="separately-v$PACKAGE_VERSION-$PACKAGE_TARGET.deb"
+          expected="$(awk -v archive="$candidate" '$2 == archive { print $1 }' dist/SHA256SUMS.txt)"
+          bash packaging/verify-linux-deb-lifecycle.sh "$PACKAGE_VERSION" "$SOURCE_COMMIT" "dist/$candidate" "$expected" \
+            "target/$PACKAGE_TARGET/release/separately" "target/$PACKAGE_TARGET/release/canary-app" dist/linux-deb-upgrade.json \
+            0.3.0 "$baseline_dir/$baseline" "$baseline_sha"
+          jq -e --arg source "$SOURCE_COMMIT" --arg baseline "$baseline_sha" '.verified == true and .sourceCommit == $source and .baselineVersion == "0.3.0" and .baselineArchiveSha256 == $baseline and .completed == ["verified_archive","verified_published_baseline","installed_published_baseline","ran_two_distinct_profiles","reopened_published_launchers","upgraded_in_place","reopened_legacy_launchers_after_upgrade","refreshed_owned_launchers_and_preserved_legacy","reopened_both_native_launchers","uninstalled_and_preserved_both","reinstalled_and_reopened_both","final_purge_preserved_both"]' dist/linux-deb-upgrade.json
+      - name: Preserve the exact unpublished packages and receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-v0.3.1-package-lifecycle
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            dist/linux-deb-*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -25,7 +25,7 @@
 <table>
 <thead><tr><th>OS</th><th>Isolation</th></tr></thead>
 <tbody>
-<tr><td>Windows</td><td>Flag-only plus a per-profile <code>.lnk</code> carrying <code>AppUserModelId</code> <code>Separately.&lt;app&gt;.&lt;profile&gt;</code>, the relaunch command and the badged icon, with the matching <code>HKCU\Software\Classes\AppUserModelId</code> registration. Pass <code>--stamp-windows</code> (or use a recipe with <code>window_stamp: true</code>) to start the in-process window stamper for app windows whose owning PID is in the profile's Job Object.</td></tr>
+<tr><td>Windows</td><td>Flag-only plus a per-profile <code>.lnk</code> carrying <code>AppUserModelId</code> <code>Separately.StoreV1.&lt;app&gt;.&lt;profile&gt;.&lt;store-id&gt;</code>, a store-bound relaunch command and the badged icon, with the matching <code>HKCU\Software\Classes\AppUserModelId</code> registration. Pass <code>--stamp-windows</code> (or use a recipe with <code>window_stamp: true</code>) to start the in-process window stamper for app windows whose owning PID is in the profile's Job Object.</td></tr>
 <tr><td>Linux</td><td>Optional bubblewrap sandbox with <code>run --sandbox</code>: <code>--tmpfs</code> masks for <code>/home</code>, <code>/root</code>, <code>/tmp</code> and <code>/run</code>, a filtered <code>xdg-dbus-proxy</code> session bus and a <code>.desktop</code> entry with a unique <code>StartupWMClass</code>. <code>doctor</code> fails closed with exit 11 when <code>bwrap</code> or unprivileged user namespaces are unavailable.</td></tr>
 <tr><td>macOS</td><td>A wrapper <code>.app</code> under <code>~/Applications/Separately</code> (override <code>SEPARATELY_APPS_DIR</code>) with its own <code>CFBundleIdentifier</code> and badged <code>.icns</code>. Mac App Store bundles carrying <code>Contents/_MASReceipt/receipt</code> are refused with <code>APP_UNSUPPORTED</code> (exit 20) because their container ignores an isolated data dir.</td></tr>
 </tbody>
@@ -42,7 +42,7 @@ separately remove claude-desktop work --purge
 </code></pre>
 <h2>Caveats</h2>
 <ul>
-<li>Official Linux build availability varies; not yet tested on a real install</li>
+<li>Official Linux build availability varies; not yet tested on a real install; Claude Desktop does not isolate the external claude CLI - CLAUDE_CONFIG_DIR and the CLI config root stay shared; OS Credential Manager/Keychain entries and extensions/agent state remain outside the profile; for custom-scheme OAuth close other Claude instances during sign-in - an unverified workaround to test</li>
 </ul>
 <p>Source recipe: <code>recipes/claude-desktop.yaml</code>.</p>
 </main>
