@@ -80,7 +80,7 @@ fn read_source_file(
         ));
     }
     let mut bytes = Vec::with_capacity(len as usize);
-    (&mut file).read_to_end(&mut bytes).map_err(link_error)?;
+    file.read_to_end(&mut bytes).map_err(link_error)?;
     let after = file.metadata().map_err(link_error)?;
     if bytes.len() as u64 != len
         || after.len() != len

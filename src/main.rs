@@ -493,7 +493,7 @@ fn main() {
                 }
             }
             Err(f) => fail(f),
-        },
+        }
         }
         Some("list-recipes") => {
             only_flags("list-recipes", &args[1..], &[]).unwrap_or_else(|f| usage_error(f));
@@ -516,7 +516,7 @@ fn main() {
                 }
             }
             Err(f) => fail(f),
-        },
+        }
         }
         Some("doctor") => {
             let flags = only_flags("doctor", &args[1..], &["--probe-env"])

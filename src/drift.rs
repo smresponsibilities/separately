@@ -218,12 +218,12 @@ pub(super) fn secret_check(
             paths.push(target);
         }
     }
-    if registered {
-        paths.push(source);
-    } else if matches!(
-        config_unlink::inspect(base, source),
-        Ok(Some(meta)) if meta.is_file() && !config_unlink::redirected(&meta)
-    ) {
+    let scan_source = registered
+        || matches!(
+            config_unlink::inspect(base, source),
+            Ok(Some(meta)) if meta.is_file() && !config_unlink::redirected(&meta)
+        );
+    if scan_source {
         paths.push(source);
     }
     let mut seen = std::collections::BTreeSet::new();
